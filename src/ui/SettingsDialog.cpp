@@ -57,6 +57,7 @@ void SettingsDialog::setupUi() {
 
     QGroupBox *generalBox = new QGroupBox(tr("Genel"), this);
     QFormLayout *form = new QFormLayout(generalBox);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);  // level with the taller fields
 
     QHBoxLayout *dirLayout = new QHBoxLayout();
     dirLayout->addWidget(m_directoryEdit);

@@ -54,6 +54,7 @@ void DownloadDetailDialog::setupUi() {
     // Üst Bilgiler
     QGroupBox *infoGroup = new QGroupBox(tr("Dosya Bilgileri"), this);
     QFormLayout *formLayout = new QFormLayout(infoGroup);
+    formLayout->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);  // level with the taller fields
     m_stateLabel->setWordWrap(true);
     formLayout->addRow(tr("Dosya:"), m_fileNameLabel);
     formLayout->addRow(tr("Bağlantı:"), m_urlLabel);
@@ -70,12 +71,9 @@ void DownloadDetailDialog::setupUi() {
     mainLayout->addWidget(infoGroup);
 
     // Ana İlerleme Çubuğu
+    // Thin bar from resources/theme.qss; the percentage is in the size row
     m_mainProgressBar->setRange(0, 100);
-    m_mainProgressBar->setTextVisible(true);
-    m_mainProgressBar->setStyleSheet(
-        "QProgressBar { border: 1px solid #444; border-radius: 4px; text-align: center; height: 22px; background: #222; color: #fff; font-weight: bold; }"
-        "QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4CAF50, stop:1 #2E7D32); border-radius: 3px; }"
-    );
+    m_mainProgressBar->setTextVisible(false);
     mainLayout->addWidget(m_mainProgressBar);
 
     // Segmentler Grubu (IDM Görselleştirme)
@@ -96,6 +94,9 @@ void DownloadDetailDialog::setupUi() {
     m_segmentsTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     m_segmentsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_segmentsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_segmentsTable->verticalHeader()->setVisible(false);  // the "No" column already numbers them
+    m_segmentsTable->verticalHeader()->setDefaultSectionSize(32);
+    m_segmentsTable->setShowGrid(false);
     segLayout->addWidget(m_segmentsTable);
 
     mainLayout->addWidget(segmentsGroup);
@@ -134,7 +135,9 @@ void DownloadDetailDialog::updateUiWithItem(const DownloadItem &item) {
     } else {
         m_stateLabel->setText(item.stateString());
     }
-    m_sizeLabel->setText(item.formattedSize());
+    m_sizeLabel->setText(item.m_totalBytes > 0
+                             ? QString("%1  ·  %2").arg(item.formattedSize(), item.formattedProgress())
+                             : item.formattedSize());
     m_speedLabel->setText(tr("Hız: %1").arg(item.formattedSpeed()));
     m_etaLabel->setText(tr("Kalan Süre: %1").arg(item.formattedEta()));
 
@@ -170,11 +173,7 @@ void DownloadDetailDialog::updateUiWithItem(const DownloadItem &item) {
             QProgressBar *pb = new QProgressBar(m_segmentBarsContainer);
             pb->setRange(0, 100);
             pb->setTextVisible(false);
-            pb->setFixedHeight(14);
-            pb->setStyleSheet(
-                "QProgressBar { border: 1px solid #555; background: #333; border-radius: 2px; }"
-                "QProgressBar::chunk { background: #2196F3; }"
-            );
+            pb->setObjectName("segmentBar");
             barsHBox->addWidget(pb);
             m_segmentBars.append(pb);
         }

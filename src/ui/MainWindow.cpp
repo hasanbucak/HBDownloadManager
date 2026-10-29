@@ -4,7 +4,6 @@
 #include "DownloadDetailDialog.h"
 #include "../core/DownloadManager.h"
 #include "../utils/ClipboardWatcher.h"
-#include <QSplitter>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -13,7 +12,6 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QDesktopServices>
-#include <QProgressBar>
 #include <QFileInfo>
 #include <QCloseEvent>
 #include <QInputDialog>
@@ -26,7 +24,12 @@
 #include <QShortcut>
 #include <QDir>
 #include <QFile>
+#include <QResizeEvent>
+#include <QFrame>
+#include <QToolButton>
 #include "SettingsDialog.h"
+#include "DownloadDelegates.h"
+#include "Theme.h"
 #include "../core/VideoDownloader.h"
 
 MainWindow::MainWindow(QWidget *parent)
@@ -41,14 +44,23 @@ MainWindow::MainWindow(QWidget *parent)
       m_actQuit(NULL),
       m_categoryList(new QListWidget(this)),
       m_downloadTable(new QTableWidget(this)),
+      m_tableDelegate(NULL),
+      m_searchEdit(NULL),
+      m_searchBox(NULL),
+      m_pageTitle(new QLabel(this)),
+      m_pageMeta(new QLabel(this)),
       m_statusSpeedLabel(new QLabel(this)),
       m_statusActiveLabel(new QLabel(this)),
       m_statusServerLabel(new QLabel(this)),
+      m_statusBridgeDot(new QLabel(this)),
       m_statusToolsLabel(new QLabel(this)),
+      m_busyTimer(new QTimer(this)),
+      m_busyPhase(0.0),
+      m_compact(false),
+      m_toolBarFullWidth(0),
       m_selectedCategory(0),
       m_dialogOpen(false) {
     setupUi();
-    applyDarkTheme();
     refreshTable();
     restoreWindowState();
     updateToolWarnings();
@@ -61,6 +73,17 @@ MainWindow::MainWindow(QWidget *parent)
             this, SLOT(onItemUpdated(DownloadItem)));
     connect(&DownloadManager::instance(), SIGNAL(atItemRemoved(QString)),
             this, SLOT(onItemRemoved(QString)));
+}
+
+namespace {
+// Default widths of the fixed table columns (0 = file name, which stretches)
+const int kColumnWidths[7] = { 0, 136, 136, 100, 96, 128, 112 };
+// Least important first: these give way to the file name when the table gets narrow
+const int kDroppableColumns[3] = { 6, 4, 3 };
+const int kNameMinWidth = 180;
+const int kSidebarWidth = 220;
+const int kSidebarCompactWidth = 184;
+const int kSidebarCompactBelow = 1000;  // window width
 }
 
 MainWindow::~MainWindow() {
@@ -107,7 +130,6 @@ void MainWindow::updateToolWarnings() {
 
     if (noYtDlp || noFfmpeg) {
         m_statusToolsLabel->setToolTip(tips.join("\n"));
-        m_statusToolsLabel->setStyleSheet("color: #ffd166; font-weight: bold;");
         m_statusToolsLabel->show();
     } else {
         m_statusToolsLabel->clear();
@@ -118,16 +140,23 @@ void MainWindow::updateToolWarnings() {
 void MainWindow::setServerStatus(bool listening, quint16 port, const QString &errorMsg) {
     if (listening) {
         m_statusServerLabel->setText(tr("Köprü: 127.0.0.1:%1 (Aktif)").arg(port));
-        m_statusServerLabel->setStyleSheet("");
     } else {
         m_statusServerLabel->setText(tr("Köprü Hatası: %1").arg(errorMsg.isEmpty() ? tr("Başlatılamadı") : errorMsg));
-        m_statusServerLabel->setStyleSheet("color: #ff6b6b;");
+    }
+    // The style sheet colors both by this property; a changed property needs a re-polish
+    QWidget *const marked[] = { m_statusServerLabel, m_statusBridgeDot };
+    for (int i = 0; i < 2; ++i) {
+        marked[i]->setProperty("ok", listening);
+        marked[i]->style()->unpolish(marked[i]);
+        marked[i]->style()->polish(marked[i]);
     }
 }
 
 void MainWindow::setupUi() {
     setWindowTitle(tr("HB Download Manager (Linux)"));
-    resize(1100, 640);
+    // Smallest size at which the compact layout still shows name, size, progress and status
+    setMinimumSize(800, 500);
+    resize(1280, 740);
 
     setupMenuBar();
     setupToolBar();
@@ -135,13 +164,34 @@ void MainWindow::setupUi() {
     setupTable();
     setupStatusBar();
 
-    QSplitter *splitter = new QSplitter(Qt::Horizontal, this);
-    splitter->addWidget(m_categoryList);
-    splitter->addWidget(m_downloadTable);
-    splitter->setStretchFactor(0, 1);
-    splitter->setStretchFactor(1, 4);
+    // Sidebar | heading + table; colors and fonts come from resources/theme.qss
+    QWidget *central = new QWidget(this);
+    central->setObjectName("centralArea");
+    QHBoxLayout *columns = new QHBoxLayout(central);
+    columns->setContentsMargins(0, 0, 0, 0);
+    columns->setSpacing(0);
+    columns->addWidget(m_categoryList);
 
-    setCentralWidget(splitter);
+    QWidget *content = new QWidget(central);
+    content->setObjectName("contentArea");
+    QVBoxLayout *rows = new QVBoxLayout(content);
+    rows->setContentsMargins(20, 18, 20, 12);
+    rows->setSpacing(10);
+    m_pageTitle->setObjectName("pageTitle");
+    m_pageMeta->setObjectName("pageMeta");
+    QHBoxLayout *heading = new QHBoxLayout();
+    heading->setSpacing(10);
+    heading->addWidget(m_pageTitle, 0, Qt::AlignBottom);
+    heading->addWidget(m_pageMeta, 0, Qt::AlignBottom);
+    heading->addStretch();
+    rows->addLayout(heading);
+    rows->addWidget(m_downloadTable, 1);
+    columns->addWidget(content, 1);
+
+    setCentralWidget(central);
+
+    m_busyTimer->setInterval(40);
+    connect(m_busyTimer, SIGNAL(timeout()), this, SLOT(onBusyTick()));
 }
 
 void MainWindow::setupMenuBar() {
@@ -171,60 +221,260 @@ void MainWindow::setupToolBar() {
     m_toolBar = addToolBar(tr("Ana Araç Çubuğu"));
     m_toolBar->setObjectName("mainToolBar");
     m_toolBar->setMovable(false);
+    m_toolBar->setFloatable(false);
     m_toolBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_toolBar->setIconSize(QSize(16, 16));
+    // The bar is part of the layout, not something the user hides
+    m_toolBar->toggleViewAction()->setVisible(false);
+    setContextMenuPolicy(Qt::NoContextMenu);
 
-    m_actNew = m_toolBar->addAction(tr("Yeni İndirme [+]"), this, SLOT(onNewDownloadClicked()));
-    m_actPause = m_toolBar->addAction(tr("Duraklat [||]"), this, SLOT(onPauseClicked()));
-    m_actResume = m_toolBar->addAction(tr("Devam Et [▶]"), this, SLOT(onResumeClicked()));
-    m_actRemove = m_toolBar->addAction(tr("Sil [X]"), this, SLOT(onRemoveClicked()));
+    const QColor ink = Theme::text();
+    m_actNew = m_toolBar->addAction(Theme::icon(Theme::IconPlus, QColor("#0b1220")), tr("Yeni İndirme"),
+                                    this, SLOT(onNewDownloadClicked()));
+    if (QWidget *primary = m_toolBar->widgetForAction(m_actNew)) {
+        primary->setObjectName("primaryButton");
+    }
     m_toolBar->addSeparator();
-    m_actClearCompleted = m_toolBar->addAction(tr("Tamamlananları Temizle"), this, SLOT(onClearCompletedClicked()));
-    m_actSettings = m_toolBar->addAction(tr("Ayarlar / Eklentiler [⚙]"), this, SLOT(onSettingsClicked()));
+    m_actPause = m_toolBar->addAction(Theme::icon(Theme::IconPause, ink), tr("Duraklat"),
+                                      this, SLOT(onPauseClicked()));
+    m_actResume = m_toolBar->addAction(Theme::icon(Theme::IconPlay, ink), tr("Devam Et"),
+                                       this, SLOT(onResumeClicked()));
+    m_actRemove = m_toolBar->addAction(Theme::icon(Theme::IconTrash, ink), tr("Sil"),
+                                       this, SLOT(onRemoveClicked()));
+    m_actClearCompleted = m_toolBar->addAction(Theme::icon(Theme::IconCheck, ink), tr("Tamamlananları Temizle"),
+                                               this, SLOT(onClearCompletedClicked()));
+
+    QWidget *spacer = new QWidget(m_toolBar);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_toolBar->addWidget(spacer);
+
+    // The box draws the field; a leading QLineEdit action would sit off-center with the padding
+    QFrame *searchBox = new QFrame(m_toolBar);
+    m_searchBox = searchBox;
+    searchBox->setMinimumWidth(220);
+    searchBox->setObjectName("searchBox");
+    QHBoxLayout *searchLayout = new QHBoxLayout(searchBox);
+    searchLayout->setContentsMargins(10, 0, 6, 0);
+    searchLayout->setSpacing(6);
+    QLabel *searchIcon = new QLabel(searchBox);
+    searchIcon->setPixmap(Theme::icon(Theme::IconSearch, Theme::textMuted()).pixmap(16, 16));
+    searchLayout->addWidget(searchIcon);
+    m_searchEdit = new QLineEdit(searchBox);
+    m_searchEdit->setObjectName("searchField");
+    m_searchEdit->setPlaceholderText(tr("Listede ara"));
+    m_searchEdit->setClearButtonEnabled(true);
+    connect(m_searchEdit, SIGNAL(textChanged(QString)), this, SLOT(onSearchChanged(QString)));
+    searchLayout->addWidget(m_searchEdit);
+    m_toolBar->addWidget(searchBox);
+
+    // Icon only: a QToolButton of our own keeps that style when the bar's style changes
+    m_actSettings = new QAction(Theme::icon(Theme::IconSettings, ink), tr("Ayarlar / Eklentiler"), this);
+    connect(m_actSettings, SIGNAL(triggered()), this, SLOT(onSettingsClicked()));
+    QToolButton *settingsButton = new QToolButton(m_toolBar);
+    settingsButton->setObjectName("iconButton");
+    settingsButton->setDefaultAction(m_actSettings);
+    settingsButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    settingsButton->setIconSize(QSize(18, 18));
+    m_toolBar->addWidget(settingsButton);
 }
 
 void MainWindow::setupSidebar() {
-    m_categoryList->setFixedWidth(200);
+    m_categoryList->setObjectName("categoryList");
+    m_categoryList->setFixedWidth(kSidebarWidth);
+    m_categoryList->setItemDelegate(new CategoryDelegate(m_categoryList));
+    m_categoryList->setMouseTracking(true);
+    m_categoryList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
-    m_categoryList->addItem(tr("📁 Tümü"));
-    m_categoryList->addItem(tr("⬇️ Devam Edenler"));
-    m_categoryList->addItem(tr("⏸️ Duraklatılanlar"));
-    m_categoryList->addItem(tr("✅ Tamamlananlar"));
-    m_categoryList->addItem(tr("🖼️ Resimler"));
-    m_categoryList->addItem(tr("🎵 Müzik"));
-    m_categoryList->addItem(tr("🎬 Videolar"));
-    m_categoryList->addItem(tr("📦 Programlar"));
-    m_categoryList->addItem(tr("📄 Belgeler"));
-    m_categoryList->addItem(tr("🗜️ Sıkıştırılmış"));
+    // Ids are the filters of matchesFilter(); the rows only decide the order
+    addCategoryHeading(tr("DURUM"), 28);
+    addCategory(0, tr("Tümü"));
+    addCategory(1, tr("Devam Edenler"));
+    addCategory(2, tr("Duraklatılanlar"));
+    addCategory(3, tr("Tamamlananlar"));
+    addCategoryHeading(tr("TÜRLER"), 48);
+    addCategory(6, tr("Videolar"));
+    addCategory(5, tr("Müzik"));
+    addCategory(7, tr("Programlar"));
+    addCategory(8, tr("Belgeler"));
+    addCategory(9, tr("Sıkıştırılmış"));
+    addCategory(4, tr("Resimler"));
 
-    m_categoryList->setCurrentRow(0);
+    selectCategory(0);
     connect(m_categoryList, SIGNAL(currentRowChanged(int)), this, SLOT(onCategorySelected(int)));
 }
 
+void MainWindow::addCategoryHeading(const QString &text, int height) {
+    QListWidgetItem *it = new QListWidgetItem(text, m_categoryList);
+    it->setFlags(Qt::NoItemFlags);
+    it->setData(CategoryDelegate::CategoryRole, -1);
+    it->setSizeHint(QSize(0, height));
+}
+
+void MainWindow::addCategory(int id, const QString &text) {
+    QListWidgetItem *it = new QListWidgetItem(text, m_categoryList);
+    it->setData(CategoryDelegate::CategoryRole, id);
+    it->setData(CategoryDelegate::CountRole, 0);
+    it->setSizeHint(QSize(0, 36));
+}
+
+void MainWindow::selectCategory(int id) {
+    for (int r = 0; r < m_categoryList->count(); ++r) {
+        if (m_categoryList->item(r)->data(CategoryDelegate::CategoryRole).toInt() == id) {
+            m_categoryList->setCurrentRow(r);
+            return;
+        }
+    }
+}
+
+void MainWindow::updateCategoryCounts() {
+    int counts[10] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    const QList<DownloadItem> &items = DownloadManager::instance().items();
+    for (int i = 0; i < items.size(); ++i) {
+        const DownloadItem &it = items.at(i);
+        ++counts[0];
+        if (it.isActive()) ++counts[1];
+        if (it.m_state == DownloadStatePaused) ++counts[2];
+        if (it.m_state == DownloadStateCompleted) ++counts[3];
+        switch (it.category()) {
+        case FileCategoryImage: ++counts[4]; break;
+        case FileCategoryMusic: ++counts[5]; break;
+        case FileCategoryVideo: ++counts[6]; break;
+        case FileCategoryPrograms: ++counts[7]; break;
+        case FileCategoryDocument: ++counts[8]; break;
+        case FileCategoryCompressed: ++counts[9]; break;
+        default: break;
+        }
+    }
+    for (int r = 0; r < m_categoryList->count(); ++r) {
+        QListWidgetItem *row = m_categoryList->item(r);
+        const int id = row->data(CategoryDelegate::CategoryRole).toInt();
+        if (id >= 0 && id < 10 && row->data(CategoryDelegate::CountRole).toInt() != counts[id]) {
+            row->setData(CategoryDelegate::CountRole, counts[id]);
+        }
+    }
+}
+
+void MainWindow::updatePageHeading() {
+    QListWidgetItem *current = m_categoryList->currentItem();
+    const QString title = current != NULL ? current->text() : tr("Tümü");
+    if (m_pageTitle->text() != title) {
+        m_pageTitle->setText(title);
+    }
+    const QString meta = tr("%n indirme", "", m_downloadTable->rowCount());
+    if (m_pageMeta->text() != meta) {
+        m_pageMeta->setText(meta);
+    }
+}
+
+void MainWindow::resizeEvent(QResizeEvent *event) {
+    QMainWindow::resizeEvent(event);
+    updateCompactMode();
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == m_downloadTable && event->type() == QEvent::Resize) {
+        updateColumnVisibility();
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+int MainWindow::measureFullToolBar() const {
+    // Sum of what every item asks for with its text label, plus the bar's padding and spacing
+    // (theme.qss: padding 20 px each side, spacing 8 px) and room for the extension button
+    int total = 2 * 20 + 24;
+    const QList<QAction *> actions = m_toolBar->actions();
+    for (int i = 0; i < actions.size(); ++i) {
+        QWidget *w = m_toolBar->widgetForAction(actions.at(i));
+        if (w == NULL) continue;
+        w->ensurePolished();
+        total += qMax(w->sizeHint().width(), w->minimumWidth()) + 8;
+    }
+    return total;
+}
+
+void MainWindow::updateCompactMode() {
+    if (!m_compact && m_toolBarFullWidth <= 0) {
+        m_toolBarFullWidth = measureFullToolBar();
+    }
+    const bool compact = width() < m_toolBarFullWidth;
+    if (compact != m_compact) {
+        m_compact = compact;
+        // Icon only (the label stays as tooltip); the primary action keeps its label
+        m_toolBar->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+        if (QToolButton *primary = qobject_cast<QToolButton *>(m_toolBar->widgetForAction(m_actNew))) {
+            primary->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        }
+        m_searchBox->setMinimumWidth(compact ? 140 : 220);
+    }
+    const int sidebar = width() < kSidebarCompactBelow ? kSidebarCompactWidth : kSidebarWidth;
+    if (m_categoryList->width() != sidebar) {
+        m_categoryList->setFixedWidth(sidebar);
+    }
+}
+
+void MainWindow::updateColumnVisibility() {
+    const int available = m_downloadTable->viewport()->width();
+    int needed = kNameMinWidth;
+    for (int c = 1; c < 7; ++c) {
+        needed += kColumnWidths[c];
+    }
+    for (int i = 0; i < 3; ++i) {
+        const int c = kDroppableColumns[i];
+        const bool hide = needed > available;
+        if (hide) {
+            needed -= kColumnWidths[c];
+        }
+        if (m_downloadTable->isColumnHidden(c) != hide) {
+            m_downloadTable->setColumnHidden(c, hide);
+        }
+    }
+}
+
+void MainWindow::onSearchChanged(const QString &text) {
+    m_searchText = text.trimmed();
+    refreshTable();
+}
+
+void MainWindow::onBusyTick() {
+    m_busyPhase += 0.02;
+    if (m_busyPhase > 1.0) {
+        m_busyPhase = 0.0;
+    }
+    m_tableDelegate->setBusyPhase(m_busyPhase);
+    m_downloadTable->viewport()->update();
+}
+
 void MainWindow::setupTable() {
+    m_downloadTable->setObjectName("downloadTable");
     m_downloadTable->setColumnCount(7);
     QStringList headers;
     headers << tr("Dosya Adı") << tr("Boyut") << tr("İlerleme")
             << tr("Hız") << tr("Kalan Süre") << tr("Durum") << tr("Eklenme Tarihi");
     m_downloadTable->setHorizontalHeaderLabels(headers);
+    m_tableDelegate = new DownloadTableDelegate(m_downloadTable);
+    m_downloadTable->setItemDelegate(m_tableDelegate);
 
-    // The file name takes whatever the other, compact columns leave; together they fit the default
-    // window, so the name never collapses to the minimum section width
-    m_downloadTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_downloadTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_downloadTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
-    m_downloadTable->setColumnWidth(2, 110);
-    m_downloadTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    m_downloadTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    // Status can hold a long error text: fixed width (elided, full text in the tooltip)
-    m_downloadTable->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Interactive);
-    m_downloadTable->setColumnWidth(5, 130);
-    m_downloadTable->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
+    // The file name takes whatever the other, fixed-width columns leave; together they fit the
+    // default window, so the name never collapses to the minimum section width.
+    // Status can hold a long error text: it is elided, the full text is in the tooltip.
+    QHeaderView *header = m_downloadTable->horizontalHeader();
+    header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    header->setHighlightSections(false);
+    header->setMinimumSectionSize(60);
+    header->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int c = 1; c < 7; ++c) {
+        header->setSectionResizeMode(c, QHeaderView::Interactive);
+        m_downloadTable->setColumnWidth(c, kColumnWidths[c]);
+    }
+    m_downloadTable->installEventFilter(this);  // resize: drop or bring back columns
     m_downloadTable->setWordWrap(false);  // with wrapping on, Qt elides at the end regardless of the mode
     m_downloadTable->setTextElideMode(Qt::ElideMiddle);  // keeps the extension of a long name visible
-
-    m_downloadTable->horizontalHeader()->setMinimumSectionSize(60);
-    // The white row-number strip is useless (and ugly in the dark theme)
+    m_downloadTable->setShowGrid(false);
+    m_downloadTable->setFrameShape(QFrame::NoFrame);
+    m_downloadTable->setMouseTracking(true);  // row hover
     m_downloadTable->verticalHeader()->setVisible(false);
+    m_downloadTable->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    m_downloadTable->verticalHeader()->setDefaultSectionSize(52);
 
     m_downloadTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_downloadTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -250,52 +500,25 @@ void MainWindow::setupTable() {
 }
 
 void MainWindow::setupStatusBar() {
+    statusBar()->setSizeGripEnabled(false);
+    m_statusToolsLabel->setObjectName("toolsWarning");
+    m_statusServerLabel->setObjectName("bridgeLabel");
+    m_statusBridgeDot->setObjectName("bridgeDot");
+    m_statusBridgeDot->setFixedSize(8, 8);
     statusBar()->addWidget(m_statusActiveLabel);
+    statusBar()->addWidget(m_statusSpeedLabel);
     statusBar()->addPermanentWidget(m_statusToolsLabel);
-    statusBar()->addPermanentWidget(m_statusSpeedLabel);
+    statusBar()->addPermanentWidget(m_statusBridgeDot);
     statusBar()->addPermanentWidget(m_statusServerLabel);
 
     m_statusSpeedLabel->setText(tr("Toplam Hız: 0 B/s"));
     m_statusServerLabel->setText(tr("Köprü: 127.0.0.1:48213 (Aktif)"));
 }
 
-void MainWindow::applyDarkTheme() {
-    setStyleSheet(
-        "QMainWindow { background-color: #1e1e1e; color: #ffffff; }"
-        "QMenuBar { background-color: #252526; color: #cccccc; border-bottom: 1px solid #3c3c3c; }"
-        "QMenuBar::item { background-color: transparent; padding: 4px 8px; }"
-        "QMenuBar::item:selected { background-color: #094771; color: #ffffff; }"
-        "QMenu { background-color: #252526; color: #ffffff; border: 1px solid #3c3c3c; }"
-        "QMenu::item { padding: 6px 20px; }"
-        "QMenu::item:selected { background-color: #094771; }"
-        "QMenu::separator { height: 1px; background: #3c3c3c; margin: 4px 0; }"
-        "QToolBar { background-color: #252526; border-bottom: 1px solid #3c3c3c; padding: 4px; spacing: 6px; }"
-        "QToolButton { background-color: #333333; color: #ffffff; border: 1px solid #444444; border-radius: 4px; padding: 6px 12px; font-weight: bold; }"
-        "QToolButton:hover { background-color: #444444; }"
-        "QToolButton:pressed { background-color: #222222; }"
-        "QListWidget { background-color: #252526; color: #cccccc; border: none; font-size: 13px; }"
-        "QListWidget::item { padding: 8px 12px; border-radius: 4px; }"
-        "QListWidget::item:selected { background-color: #094771; color: #ffffff; }"
-        "QListWidget::item:hover:!selected { background-color: #2a2d2e; }"
-        "QTableWidget { background-color: #1e1e1e; color: #d4d4d4; gridline-color: #2d2d2d; border: none; selection-background-color: #094771; }"
-        "QHeaderView::section { background-color: #252526; color: #cccccc; padding: 6px; border: 1px solid #2d2d2d; font-weight: bold; }"
-        "QStatusBar { background-color: #007acc; color: #ffffff; font-weight: 500; }"
-        "QDialog { background-color: #1e1e1e; color: #ffffff; }"
-        "QLabel { color: #ffffff; }"
-        "QLineEdit { background-color: #2d2d2d; color: #ffffff; border: 1px solid #444444; border-radius: 4px; padding: 5px; }"
-        "QComboBox { background-color: #2d2d2d; color: #ffffff; border: 1px solid #444444; border-radius: 4px; padding: 4px; }"
-        "QPushButton { background-color: #0e639c; color: #ffffff; border: none; border-radius: 4px; padding: 6px 14px; font-weight: bold; }"
-        "QPushButton:hover { background-color: #1177bb; }"
-        "QPushButton:pressed { background-color: #094771; }"
-        "QGroupBox { color: #ffffff; border: 1px solid #3c3c3c; border-radius: 4px; margin-top: 10px; padding-top: 10px; font-weight: bold; }"
-        "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; padding: 0 4px; color: #cccccc; }"
-        "QRadioButton { color: #ffffff; spacing: 6px; }"
-        "QCheckBox { color: #ffffff; spacing: 6px; }"
-        "QSpinBox { background-color: #2d2d2d; color: #ffffff; border: 1px solid #444444; border-radius: 4px; padding: 4px; }"
-    );
-}
-
 bool MainWindow::matchesFilter(const DownloadItem &it) const {
+    if (!m_searchText.isEmpty() && !it.m_fileName.contains(m_searchText, Qt::CaseInsensitive)) {
+        return false;
+    }
     switch (m_selectedCategory) {
     case 0: return true; // Tümü
     case 1: return it.isActive(); // Devam Edenler
@@ -312,13 +535,19 @@ bool MainWindow::matchesFilter(const DownloadItem &it) const {
 }
 
 void MainWindow::onCategorySelected(int row) {
-    m_selectedCategory = row;
+    QListWidgetItem *it = m_categoryList->item(row);
+    const int id = it != NULL ? it->data(CategoryDelegate::CategoryRole).toInt() : -1;
+    if (id < 0) {
+        return;
+    }
+    m_selectedCategory = id;
     refreshTable();
 }
 
 void MainWindow::refreshTable() {
     QString selId = selectedDownloadId();
     m_downloadTable->setRowCount(0);
+    m_busyIds.clear();
     const QList<DownloadItem> &items = DownloadManager::instance().items();
 
     for (int i = 0; i < items.size(); ++i) {
@@ -336,7 +565,48 @@ void MainWindow::refreshTable() {
             m_downloadTable->selectRow(selRow);
         }
     }
+    updateBusyTimer();
+    updateCategoryCounts();
+    updatePageHeading();
     updateActionStates();
+}
+
+void MainWindow::updateBusyTimer() {
+    if (m_busyIds.isEmpty()) {
+        m_busyTimer->stop();
+    } else if (!m_busyTimer->isActive()) {
+        m_busyTimer->start();
+    }
+}
+
+void MainWindow::setCellData(int row, int column, int role, const QVariant &value) {
+    QTableWidgetItem *cell = m_downloadTable->item(row, column);
+    if (cell == NULL) {
+        cell = new QTableWidgetItem();
+        m_downloadTable->setItem(row, column, cell);
+    }
+    if (cell->data(role) != value) {
+        cell->setData(role, value);
+    }
+}
+
+static Theme::Tone toneOf(const DownloadItem &item) {
+    switch (item.m_state) {
+    case DownloadStateConnecting:
+    case DownloadStateDownloading: return Theme::ToneActive;
+    case DownloadStatePaused: return Theme::TonePaused;
+    case DownloadStateError: return Theme::ToneError;
+    case DownloadStateCompleted: return Theme::ToneDone;
+    case DownloadStateQueued:
+    case DownloadStateCancelled: break;
+    }
+    return Theme::ToneQueued;
+}
+
+static QString chipText(const QString &fileName) {
+    const QString ext = QFileInfo(fileName).suffix().toUpper();
+    if (ext.isEmpty()) return QStringLiteral("—");
+    return ext.left(4);
 }
 
 void MainWindow::setCellText(int row, int column, const QString &text, const QString &tooltip) {
@@ -354,40 +624,30 @@ void MainWindow::setCellText(int row, int column, const QString &text, const QSt
 }
 
 void MainWindow::updateTableRow(int row, const DownloadItem &item) {
-    QTableWidgetItem *item0 = m_downloadTable->item(row, 0);
-    if (item0 == NULL) {
-        item0 = new QTableWidgetItem(item.m_fileName);
-        m_downloadTable->setItem(row, 0, item0);
-    } else if (item0->text() != item.m_fileName) {
-        item0->setText(item.m_fileName);
-    }
-    item0->setData(Qt::UserRole, item.m_id);
-    item0->setToolTip(item.m_fileName);
+    setCellText(row, 0, item.m_fileName, item.m_fileName);
+    setCellData(row, 0, DownloadTableDelegate::IdRole, item.m_id);
+    setCellData(row, 0, DownloadTableDelegate::ExtRole, chipText(item.m_fileName));
 
     setCellText(row, 1, item.formattedSize());
 
-    // İlerleme Çubuğu Widget'ı
-    QProgressBar *pb = qobject_cast<QProgressBar*>(m_downloadTable->cellWidget(row, 2));
-    if (pb == NULL) {
-        pb = new QProgressBar(m_downloadTable);
-        pb->setRange(0, 100);
-        pb->setTextVisible(true);
-        pb->setStyleSheet("QProgressBar { border: 1px solid #444; border-radius: 3px; text-align: center; height: 16px; background: #222; color: #fff; font-size: 11px; } "
-                          "QProgressBar::chunk { background: #4CAF50; border-radius: 2px; }");
-        m_downloadTable->setCellWidget(row, 2, pb);
+    // Progress: drawn by the delegate. Unknown size while running: a sweeping segment instead of
+    // a frozen 0%; nothing to show yet (queued, failed before any data): an empty track.
+    const Theme::Tone tone = toneOf(item);
+    const bool busy = item.isActive() && item.m_totalBytes <= 0 && item.progress() <= 0.0;
+    const int pct = static_cast<int>(item.progress() * 100.0);
+    QString pctText;
+    if (!busy && (pct > 0 || item.m_state == DownloadStateCompleted || item.isActive())) {
+        pctText = QString::number(pct) + "%";
     }
-    // Unknown size while running: a busy bar instead of a frozen 0%
-    const bool sizeUnknown = (item.m_totalBytes <= 0 && item.progress() <= 0.0);
-    if (item.isActive() && sizeUnknown) {
-        if (pb->maximum() != 0) {
-            pb->setRange(0, 0);
-        }
+    setCellText(row, 2, pctText);
+    setCellData(row, 2, DownloadTableDelegate::ProgressRole, busy ? -1.0 : item.progress());
+    setCellData(row, 2, DownloadTableDelegate::ToneRole, static_cast<int>(tone));
+    if (busy) {
+        m_busyIds.insert(item.m_id);
     } else {
-        if (pb->maximum() == 0) {
-            pb->setRange(0, 100);
-        }
-        pb->setValue(static_cast<int>(item.progress() * 100.0));
+        m_busyIds.remove(item.m_id);
     }
+    updateBusyTimer();
 
     setCellText(row, 3, item.formattedSpeed());
     setCellText(row, 4, item.formattedEta());
@@ -406,6 +666,7 @@ void MainWindow::updateTableRow(int row, const DownloadItem &item) {
         statusText = item.m_stage;
     }
     setCellText(row, 5, statusText, statusTip);
+    setCellData(row, 5, DownloadTableDelegate::ToneRole, static_cast<int>(tone));
 
     QString dateStr = item.m_createdAt.isValid()
         ? item.m_createdAt.toString("dd.MM.yy hh:mm")
@@ -457,11 +718,7 @@ void MainWindow::updateActionStates() {
     m_actPause->setEnabled(item != NULL && canPauseItem(*item));
     m_actResume->setEnabled(item != NULL && canResumeItem(*item));
     m_actRemove->setEnabled(item != NULL);
-    if (item != NULL && item->m_state == DownloadStateError) {
-        m_actResume->setText(tr("Tekrar Dene [▶]"));
-    } else {
-        m_actResume->setText(tr("Devam Et [▶]"));
-    }
+    m_actResume->setText(item != NULL && item->m_state == DownloadStateError ? tr("Tekrar Dene") : tr("Devam Et"));
 }
 
 void MainWindow::onPauseClicked() {
@@ -492,8 +749,12 @@ void MainWindow::submitDownload(const DownloadItem &item, bool startImmediately)
 void MainWindow::selectRowById(const QString &id) {
     int row = findRowById(id);
     if (row < 0) {
-        // The row may be hidden by the current category filter: show everything
-        m_categoryList->setCurrentRow(0);
+        // The row may be hidden by the current category or the search text: show everything
+        selectCategory(0);
+        row = findRowById(id);
+    }
+    if (row < 0 && !m_searchText.isEmpty()) {
+        m_searchEdit->clear();
         row = findRowById(id);
     }
     if (row >= 0) {
@@ -727,6 +988,8 @@ void MainWindow::onItemAdded(const DownloadItem &item) {
         updateTableRow(0, item);
         m_downloadTable->scrollToTop();
     }
+    updateCategoryCounts();
+    updatePageHeading();
     updateStatusBar();
     updateActionStates();
 }
@@ -738,6 +1001,8 @@ void MainWindow::onItemUpdated(const DownloadItem &item) {
     if (row >= 0) {
         if (!match) {
             m_downloadTable->removeRow(row);
+            m_busyIds.remove(item.m_id);
+            updateBusyTimer();
         } else {
             updateTableRow(row, item);
         }
@@ -748,6 +1013,8 @@ void MainWindow::onItemUpdated(const DownloadItem &item) {
         }
     }
 
+    updateCategoryCounts();
+    updatePageHeading();
     updateStatusBar();
     if (item.m_id == selectedDownloadId()) {
         updateActionStates();
@@ -779,6 +1046,10 @@ void MainWindow::onItemRemoved(const QString &id) {
     if (row >= 0) {
         m_downloadTable->removeRow(row);
     }
+    m_busyIds.remove(id);
+    updateBusyTimer();
+    updateCategoryCounts();
+    updatePageHeading();
     updateStatusBar();
     updateActionStates();
 }

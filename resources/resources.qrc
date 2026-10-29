@@ -2,4 +2,18 @@
     <qresource prefix="/icons">
         <file>app_icon.png</file>
     </qresource>
+    <qresource prefix="/theme">
+        <file>theme.qss</file>
+        <file>check.png</file>
+        <file>check@2x.png</file>
+        <file>chevron-up.png</file>
+        <file>chevron-up@2x.png</file>
+        <file>chevron-down.png</file>
+        <file>chevron-down@2x.png</file>
+    </qresource>
+    <qresource prefix="/fonts">
+        <file alias="IBMPlexSans-Regular.ttf">fonts/IBMPlexSans-Regular.ttf</file>
+        <file alias="IBMPlexSans-Medium.ttf">fonts/IBMPlexSans-Medium.ttf</file>
+        <file alias="IBMPlexSans-SemiBold.ttf">fonts/IBMPlexSans-SemiBold.ttf</file>
+    </qresource>
 </RCC>

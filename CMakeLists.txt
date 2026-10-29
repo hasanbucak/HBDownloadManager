@@ -56,6 +56,8 @@ set(SOURCES
     src/ui/SettingsDialog.cpp
     src/ui/MainWindow.cpp
     src/ui/TrayManager.cpp
+    src/ui/Theme.cpp
+    src/ui/DownloadDelegates.cpp
     resources/resources.qrc
 )
 

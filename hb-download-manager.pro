@@ -24,7 +24,9 @@ HEADERS += src/core/SegmentInfo.h \
            src/ui/DownloadDetailDialog.h \
            src/ui/SettingsDialog.h \
            src/ui/MainWindow.h \
-           src/ui/TrayManager.h
+           src/ui/TrayManager.h \
+           src/ui/Theme.h \
+           src/ui/DownloadDelegates.h
 
 SOURCES += src/main.cpp \
            src/core/DownloadItem.cpp \
@@ -40,7 +42,9 @@ SOURCES += src/main.cpp \
            src/ui/DownloadDetailDialog.cpp \
            src/ui/SettingsDialog.cpp \
            src/ui/MainWindow.cpp \
-           src/ui/TrayManager.cpp
+           src/ui/TrayManager.cpp \
+           src/ui/Theme.cpp \
+           src/ui/DownloadDelegates.cpp
 
 RESOURCES += resources/resources.qrc
 

@@ -5,18 +5,18 @@
     <name>DownloadDetailDialog</name>
     <message>
         <location filename="../src/ui/DownloadDetailDialog.cpp" line="+22"/>
-        <location line="+122"/>
+        <location line="+124"/>
         <source>Duraklat</source>
         <translation>Pause</translation>
     </message>
     <message>
-        <location line="-121"/>
-        <location line="+194"/>
+        <location line="-123"/>
+        <location line="+192"/>
         <source>İndirmeyi İptal Et</source>
         <translation>Cancel Download</translation>
     </message>
     <message>
-        <location line="-193"/>
+        <location line="-191"/>
         <source>Kapat</source>
         <translation>Close</translation>
     </message>
@@ -61,7 +61,7 @@
         <translation>Speed / Remaining:</translation>
     </message>
     <message>
-        <location line="+14"/>
+        <location line="+11"/>
         <source>Bağlantı Parçaları (Segment İlerlemesi)</source>
         <translation>Connection Segments (Segment Progress)</translation>
     </message>
@@ -91,7 +91,7 @@
         <translation>Progress</translation>
     </message>
     <message>
-        <location line="+44"/>
+        <location line="+49"/>
         <source>Hız: %1</source>
         <translation>Speed: %1</translation>
     </message>
@@ -111,7 +111,7 @@
         <translation>Retry</translation>
     </message>
     <message>
-        <location line="+70"/>
+        <location line="+66"/>
         <source>Bu indirme iptal edilsin mi?</source>
         <translation>Cancel this download?</translation>
     </message>
@@ -137,7 +137,7 @@
 <context>
     <name>MainWindow</name>
     <message>
-        <location filename="../src/ui/MainWindow.cpp" line="+94"/>
+        <location filename="../src/ui/MainWindow.cpp" line="+101"/>
         <source>yt-dlp bulunamadı: video ve medya indirmeleri çalışmaz. yt-dlp paketini kurun.</source>
         <translation>yt-dlp not found: video and media downloads will not work. Install the yt-dlp package.</translation>
     </message>
@@ -162,12 +162,12 @@
         <translation>Warning: ffmpeg missing</translation>
     </message>
     <message>
-        <location line="+15"/>
+        <location line="+14"/>
         <source>Köprü: 127.0.0.1:%1 (Aktif)</source>
         <translation>Bridge: 127.0.0.1:%1 (Active)</translation>
     </message>
     <message>
-        <location line="+3"/>
+        <location line="+2"/>
         <source>Köprü Hatası: %1</source>
         <translation>Bridge Error: %1</translation>
     </message>
@@ -177,12 +177,12 @@
         <translation>Could not start</translation>
     </message>
     <message>
-        <location line="+6"/>
+        <location line="+12"/>
         <source>HB Download Manager (Linux)</source>
         <translation>HB Download Manager (Linux)</translation>
     </message>
     <message>
-        <location line="+19"/>
+        <location line="+40"/>
         <source>&amp;Dosya</source>
         <translation>&amp;File</translation>
     </message>
@@ -222,88 +222,12 @@
         <translation>Main Toolbar</translation>
     </message>
     <message>
-        <location line="+5"/>
-        <source>Yeni İndirme [+]</source>
-        <translation>New Download [+]</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>Duraklat [||]</source>
-        <translation>Pause [||]</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <location line="+285"/>
-        <source>Devam Et [▶]</source>
-        <translation>Resume [▶]</translation>
-    </message>
-    <message>
-        <location line="-284"/>
-        <source>Sil [X]</source>
-        <translation>Delete [X]</translation>
-    </message>
-    <message>
-        <location line="+2"/>
+        <location line="+23"/>
         <source>Tamamlananları Temizle</source>
         <translation>Clear Completed</translation>
     </message>
     <message>
-        <location line="+1"/>
-        <source>Ayarlar / Eklentiler [⚙]</source>
-        <translation>Settings / Extensions [⚙]</translation>
-    </message>
-    <message>
-        <location line="+6"/>
-        <source>📁 Tümü</source>
-        <translation>📁 All</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>⬇️ Devam Edenler</source>
-        <translation>⬇️ In Progress</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>⏸️ Duraklatılanlar</source>
-        <translation>⏸️ Paused</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>✅ Tamamlananlar</source>
-        <translation>✅ Completed</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>🖼️ Resimler</source>
-        <translation>🖼️ Images</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>🎵 Müzik</source>
-        <translation>🎵 Music</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>🎬 Videolar</source>
-        <translation>🎬 Videos</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>📦 Programlar</source>
-        <translation>📦 Programs</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>📄 Belgeler</source>
-        <translation>📄 Documents</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>🗜️ Sıkıştırılmış</source>
-        <translation>🗜️ Compressed</translation>
-    </message>
-    <message>
-        <location line="+9"/>
+        <location line="+132"/>
         <source>Dosya Adı</source>
         <translation>File Name</translation>
     </message>
@@ -338,7 +262,7 @@
         <translation>Date Added</translation>
     </message>
     <message numerus="yes">
-        <location line="+552"/>
+        <location line="+574"/>
         <source>%n etkin indirme</source>
         <translation>
             <numerusform>%n active download</numerusform>
@@ -346,7 +270,7 @@
         </translation>
     </message>
     <message>
-        <location line="-501"/>
+        <location line="-512"/>
         <source>Toplam Hız: 0 B/s</source>
         <translation>Total Speed: 0 B/s</translation>
     </message>
@@ -356,22 +280,17 @@
         <translation>Bridge: 127.0.0.1:48213 (Active)</translation>
     </message>
     <message>
-        <location line="+143"/>
+        <location line="+147"/>
         <source>Hata: %1</source>
         <translation>Error: %1</translation>
     </message>
     <message>
-        <location line="+59"/>
-        <source>Tekrar Dene [▶]</source>
-        <translation>Retry [▶]</translation>
-    </message>
-    <message>
-        <location line="+27"/>
+        <location line="+83"/>
         <source>Bu bağlantı zaten indiriliyor</source>
         <translation>This link is already downloading</translation>
     </message>
     <message>
-        <location line="+28"/>
+        <location line="+32"/>
         <source>Dosya Bulunamadı</source>
         <translation>File Not Found</translation>
     </message>
@@ -483,12 +402,113 @@ The Chrome, Opera, Firefox, Brave and Edge extensions are now ready.</translatio
         <translation>Native host binary not found: %1</translation>
     </message>
     <message>
-        <location line="+38"/>
+        <location line="-585"/>
+        <location line="+623"/>
         <source>Duraklat</source>
         <translation>Pause</translation>
     </message>
     <message>
+        <location line="-629"/>
+        <source>Yeni İndirme</source>
+        <translation>New Download</translation>
+    </message>
+    <message>
+        <location line="+8"/>
+        <location line="+406"/>
+        <source>Devam Et</source>
+        <translation>Resume</translation>
+    </message>
+    <message>
+        <location line="-404"/>
+        <source>Sil</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <location line="+11"/>
+        <source>Listede ara</source>
+        <translation>Search the list</translation>
+    </message>
+    <message>
         <location line="+7"/>
+        <source>Ayarlar / Eklentiler</source>
+        <translation>Settings / Extensions</translation>
+    </message>
+    <message>
+        <location line="+18"/>
+        <source>DURUM</source>
+        <translation>STATUS</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <location line="+69"/>
+        <source>Tümü</source>
+        <translation>All</translation>
+    </message>
+    <message>
+        <location line="-68"/>
+        <source>Devam Edenler</source>
+        <translation>In Progress</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Duraklatılanlar</source>
+        <translation>Paused</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Tamamlananlar</source>
+        <translation>Completed</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>TÜRLER</source>
+        <translation>TYPES</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Videolar</source>
+        <translation>Videos</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Müzik</source>
+        <translation>Music</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Programlar</source>
+        <translation>Programs</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Belgeler</source>
+        <translation>Documents</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Sıkıştırılmış</source>
+        <translation>Compressed</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Resimler</source>
+        <translation>Images</translation>
+    </message>
+    <message numerus="yes">
+        <location line="+63"/>
+        <source>%n indirme</source>
+        <translation>
+            <numerusform>%n download</numerusform>
+            <numerusform>%n downloads</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location line="+294"/>
+        <source>Tekrar Dene</source>
+        <translation>Retry</translation>
+    </message>
+    <message>
+        <location line="+222"/>
         <source>İndirme Detaylarını Göster</source>
         <translation>Show Download Details</translation>
     </message>
@@ -523,12 +543,12 @@ The Chrome, Opera, Firefox, Brave and Edge extensions are now ready.</translatio
         <translation>Are you sure you want to remove this download from the list and delete the downloaded file from your disk completely?</translation>
     </message>
     <message>
-        <location line="+63"/>
+        <location line="+69"/>
         <source>Toplam Hız: %1</source>
         <translation>Total Speed: %1</translation>
     </message>
     <message>
-        <location line="+43"/>
+        <location line="+47"/>
         <location line="+33"/>
         <source>Çıkış Onayı</source>
         <translation>Confirm Quit</translation>
@@ -778,7 +798,7 @@ The Chrome, Opera, Firefox, Brave and Edge extensions are now ready.</translatio
         <translation>Other</translation>
     </message>
     <message>
-        <location filename="../src/ui/MainWindow.cpp" line="-400"/>
+        <location filename="../src/ui/MainWindow.cpp" line="-410"/>
         <source>Tekrar Dene</source>
         <translation>Retry</translation>
     </message>

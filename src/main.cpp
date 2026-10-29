@@ -14,6 +14,7 @@
 #include "ui/MainWindow.h"
 #include "ui/TrayManager.h"
 #include "ui/NewDownloadDialog.h"
+#include "ui/Theme.h"
 
 #include <QLockFile>
 #include <QDir>
@@ -46,6 +47,8 @@ int main(int argc, char *argv[]) {
     app.setOrganizationName("HasanBucak");
     app.setOrganizationDomain("hasanbucak.com");
     app.setWindowIcon(QIcon(":/icons/app_icon.png"));
+    // One typeface, palette and style sheet for every window (before any widget exists)
+    Theme::apply(app);
 
     // U11: Turkish is the source language. Load a catalog only when the user's FIRST UI language
     // is not Turkish (Turkish with English as a secondary language must stay Turkish).

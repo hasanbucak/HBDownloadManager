@@ -7,9 +7,14 @@
 #include <QToolBar>
 #include <QAction>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMap>
+#include <QSet>
 #include <QQueue>
 #include <QUrl>
+
+class DownloadTableDelegate;
+class QTimer;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -46,6 +51,8 @@ private slots:
     void updateActionStates();
     void onAboutTriggered();
     void onEnterPressed();
+    void onSearchChanged(const QString &text);
+    void onBusyTick();
 
 signals:
     // The window was hidden to the tray instead of closing (TrayManager shows a one-time hint)
@@ -53,6 +60,8 @@ signals:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void setupUi();
@@ -61,7 +70,17 @@ private:
     void setupSidebar();
     void setupTable();
     void setupStatusBar();
-    void applyDarkTheme();
+    void addCategoryHeading(const QString &text, int height);
+    void addCategory(int id, const QString &text);
+    void selectCategory(int id);
+    void updateCategoryCounts();
+    void updatePageHeading();
+    void setCellData(int row, int column, int role, const QVariant &value);
+    void updateBusyTimer();
+    // Narrow windows: icon-only tool buttons, a slimmer sidebar and fewer table columns
+    void updateCompactMode();
+    int measureFullToolBar() const;
+    void updateColumnVisibility();
 
     void refreshTable();
     void updateTableRow(int row, const DownloadItem &item);
@@ -90,13 +109,26 @@ private:
 
     QListWidget *m_categoryList;
     QTableWidget *m_downloadTable;
+    DownloadTableDelegate *m_tableDelegate;
+    QLineEdit *m_searchEdit;
+    QWidget *m_searchBox;
+    QLabel *m_pageTitle;
+    QLabel *m_pageMeta;
 
     QLabel *m_statusSpeedLabel;
     QLabel *m_statusActiveLabel;
     QLabel *m_statusServerLabel;
+    QLabel *m_statusBridgeDot;
     QLabel *m_statusToolsLabel;
 
-    int m_selectedCategory;
+    QTimer *m_busyTimer;          // animates the bars of running downloads whose size is unknown
+    QSet<QString> m_busyIds;
+    qreal m_busyPhase;
+
+    bool m_compact;
+    int m_toolBarFullWidth;       // width the tool bar needs with text labels, measured once
+    int m_selectedCategory;       // category id (see matchesFilter), not a sidebar row
+    QString m_searchText;
     QQueue<QUrl> m_pendingUrls;   // an empty QUrl means "blank new-download dialog"
     bool m_dialogOpen;
 };

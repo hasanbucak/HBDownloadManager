@@ -94,6 +94,7 @@ void NewDownloadDialog::setupUi() {
 
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     QFormLayout *formLayout = new QFormLayout();
+    formLayout->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);  // level with the taller fields
 
     formLayout->addRow(tr("Bağlantı (URL):"), m_urlEdit);
     formLayout->addRow(tr("Dosya Adı:"), m_fileNameEdit);
@@ -125,7 +126,7 @@ void NewDownloadDialog::setupUi() {
     formLayout->addRow(m_qualityLabel, m_qualityCombo);
 
     m_toolWarnLabel->setWordWrap(true);
-    m_toolWarnLabel->setStyleSheet("color: #ffd166;");
+    m_toolWarnLabel->setObjectName("warningLabel");  // colored by resources/theme.qss
     m_toolWarnLabel->setText(tr("yt-dlp bulunamadı: video indirmeleri çalışmaz. yt-dlp paketini kurun."));
     m_toolWarnLabel->hide();
 
