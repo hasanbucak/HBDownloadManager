@@ -25,15 +25,44 @@ fail() {
     FAILURES+=("$1")
 }
 
+file_md5() {
+    if command -v md5sum >/dev/null 2>&1; then
+        md5sum "$1" | awk '{print $1}'
+    else
+        md5 -q "$1"
+    fi
+}
+
+cpu_count() {
+    if command -v nproc >/dev/null 2>&1; then
+        nproc
+    elif command -v sysctl >/dev/null 2>&1; then
+        sysctl -n hw.ncpu
+    else
+        echo 4
+    fi
+}
+
 # --- safety guard: the tests must never touch the real configuration -------------------------
 REAL_DIR="$HOME/.config/hb-download-manager"
 REAL_FILES=("$REAL_DIR/downloads.json" "$REAL_DIR/bridge-token")
-declare -A BEFORE
-for f in "${REAL_FILES[@]}"; do
+if [ "$(uname -s)" = "Darwin" ]; then
+    MAC_PREFS="$HOME/Library/Preferences"
+    REAL_FILES+=(
+        "$MAC_PREFS/hb-download-manager/downloads.json"
+        "$MAC_PREFS/hb-download-manager/bridge-token"
+        "$MAC_PREFS/com.hasanbucak.hb-download-manager.plist"
+        "$MAC_PREFS/com.hasanbucak.hb-download-manager-test-guard.plist"
+    )
+fi
+
+BEFORE_HASHES=()
+for ((i = 0; i < ${#REAL_FILES[@]}; ++i)); do
+    f="${REAL_FILES[$i]}"
     if [ -f "$f" ]; then
-        BEFORE["$f"]=$(md5sum "$f" | awk '{print $1}')
+        BEFORE_HASHES[$i]=$(file_md5 "$f")
     else
-        BEFORE["$f"]="absent"
+        BEFORE_HASHES[$i]="absent"
     fi
 done
 
@@ -41,7 +70,16 @@ done
 if [ -z "${SKIP_BUILD:-}" ]; then
     QMAKE_BIN="${QMAKE:-}"
     if [ -z "$QMAKE_BIN" ]; then
-        for candidate in qmake6 qmake "$HOME/Qt/6.11.1/gcc_64/bin/qmake"; do
+        for candidate in \
+            qmake6 \
+            qmake \
+            /opt/homebrew/opt/qt/bin/qmake \
+            /opt/homebrew/opt/qtbase/bin/qmake \
+            /opt/homebrew/bin/qmake6 \
+            /opt/homebrew/bin/qmake \
+            /usr/local/opt/qt/bin/qmake \
+            /usr/local/opt/qtbase/bin/qmake \
+            "$HOME/Qt/6.11.1/gcc_64/bin/qmake"; do
             if [ -x "$candidate" ] || command -v "$candidate" >/dev/null 2>&1; then
                 QMAKE_BIN="$candidate"
                 break
@@ -59,7 +97,7 @@ if [ -z "${SKIP_BUILD:-}" ]; then
         exit 1
     fi
     echo "Building test binaries..."
-    if ! ( cd tests && make -j"$(nproc)" ); then
+    if ! ( cd tests && make -j"$(cpu_count)" ); then
         echo "ERROR: building the tests failed." >&2
         exit 1
     fi
@@ -79,6 +117,8 @@ TEST_TARGETS=(
 TIMEOUT_CMD=()
 if command -v timeout >/dev/null 2>&1; then
     TIMEOUT_CMD=(timeout 900)
+elif command -v gtimeout >/dev/null 2>&1; then
+    TIMEOUT_CMD=(gtimeout 900)
 fi
 
 echo ""
@@ -130,13 +170,14 @@ fi
 # --- safety guard result ---------------------------------------------------------------------------
 echo "-----------------------------------------------------"
 GUARD_OK=1
-for f in "${REAL_FILES[@]}"; do
+for ((i = 0; i < ${#REAL_FILES[@]}; ++i)); do
+    f="${REAL_FILES[$i]}"
     if [ -f "$f" ]; then
-        after=$(md5sum "$f" | awk '{print $1}')
+        after=$(file_md5 "$f")
     else
         after="absent"
     fi
-    if [ "${BEFORE[$f]}" != "$after" ]; then
+    if [ "${BEFORE_HASHES[$i]}" != "$after" ]; then
         echo "CRITICAL SAFETY VIOLATION: $f was changed by the test suite!" >&2
         GUARD_OK=0
     fi

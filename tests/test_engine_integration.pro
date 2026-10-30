@@ -1,6 +1,7 @@
 QT += core network testlib
 QT -= gui
 CONFIG += c++17 testcase
+CONFIG -= app_bundle
 TEMPLATE = app
 TARGET = test_engine_integration
 

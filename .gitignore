@@ -16,6 +16,7 @@ CMakeFiles/
 cmake_install.cmake
 
 # Compiled Binaries
+*.app/
 hb-download-manager
 hbdm-native-host
 test_pathutils
@@ -33,7 +34,9 @@ __pycache__/
 
 # Build Directories
 build/
+build_app_*/
 build_host_obj/
+build_host_moc/
 
 # Download & Temp Files
 *.part

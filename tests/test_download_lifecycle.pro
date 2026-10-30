@@ -1,5 +1,6 @@
 QT += core widgets network testlib
 CONFIG += c++17 testcase
+CONFIG -= app_bundle
 TEMPLATE = app
 TARGET = test_download_lifecycle
 

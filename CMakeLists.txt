@@ -28,11 +28,14 @@ if (NOT Qt6_FOUND)
 else()
     set(QT_VERSION_MAJOR 6)
 endif()
-# A Qt outside the system library path (e.g. ~/Qt/<ver>/gcc_64) must be found at run time from
-# the build tree too; CMake did not add it to the build RPATH on its own
+# A Qt outside the system library path (e.g. ~/Qt/<ver>/gcc_64 or /opt/homebrew/opt/qt) must be
+# found at run time from the build tree too; CMake did not add it to the build RPATH on its own
 get_target_property(HBDM_QT_CORE_LOCATION Qt${QT_VERSION_MAJOR}::Core LOCATION)
 if (HBDM_QT_CORE_LOCATION)
     get_filename_component(HBDM_QT_LIB_DIR "${HBDM_QT_CORE_LOCATION}" DIRECTORY)
+    while (APPLE AND HBDM_QT_LIB_DIR MATCHES "\\.framework(/|$)")
+        get_filename_component(HBDM_QT_LIB_DIR "${HBDM_QT_LIB_DIR}" DIRECTORY)
+    endwhile()
     list(APPEND CMAKE_BUILD_RPATH "${HBDM_QT_LIB_DIR}")
 endif()
 
@@ -210,17 +213,20 @@ endif()
 
 # Kurulum Kuralları (Install rules)
 install(TARGETS hb-download-manager hbdm-native-host
+    BUNDLE DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
-install(FILES hb-download-manager.desktop
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
-)
+if(UNIX AND NOT APPLE)
+    install(FILES hb-download-manager.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+    )
 
-install(FILES resources/app_icon.png
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/128x128/apps
-    RENAME hb-download-manager.png
-)
+    install(FILES resources/app_icon.png
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/128x128/apps
+        RENAME hb-download-manager.png
+    )
+endif()
 
 # English catalog for installs where it is not embedded (main.cpp also looks here)
 if(HBDM_QM_FILES)

@@ -350,7 +350,7 @@ void TestEngineIntegration::testTraversalHeader() {
              qPrintable(r.m_error));
     QVERIFY(QFile::exists(r.m_finalPath));
     QVERIFY(PathUtils::isInsideDir(r.m_finalPath, m_dir->path()));
-    QCOMPARE(QFileInfo(r.m_finalPath).absolutePath(), QDir(m_dir->path()).canonicalPath());
+    QCOMPARE(QDir(QFileInfo(r.m_finalPath).absolutePath()).canonicalPath(), QDir(m_dir->path()).canonicalPath());
     QCOMPARE(QFileInfo(r.m_finalPath).fileName(), QStringLiteral("evil_shell.sh"));
     QVERIFY(!r.m_finalPath.contains(QStringLiteral("..")));
 }

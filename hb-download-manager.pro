@@ -3,6 +3,16 @@ CONFIG += c++17
 TEMPLATE = app
 TARGET = hb-download-manager
 
+macx {
+    # Case-insensitive APFS matches repo-root VERSION against C++ <version> if . or PWD is in INCPATH
+    CONFIG += no_include_pwd
+    CONFIG -= depend_includepath
+    OBJECTS_DIR = build_app_obj
+    MOC_DIR = build_app_moc
+    RCC_DIR = build_app_rcc
+    UI_DIR = build_app_ui
+}
+
 # One version for everything: the VERSION file (see scripts/check_version.sh)
 HBDM_VERSION_STR = $$cat($$PWD/VERSION)
 DEFINES += HBDM_VERSION=\\\"$$HBDM_VERSION_STR\\\"
