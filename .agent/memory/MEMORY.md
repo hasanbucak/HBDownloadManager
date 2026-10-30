@@ -1,14 +1,14 @@
-# HB Download Manager — Proje Hafızası & macOS Devir Kılavuzu
+# HB Download Manager — Proje Hafızası
 
 Son Güncelleme: 2026-10-30
 
 ## 1. Proje Özeti ve Mimari
-**HB Download Manager**, Qt 6 / C++17 ile yazılmış yüksek hızlı, çok parçalı (HTTP Range 1–16 segment, paralel bağlantı sınırı 6) dosya ve medya (`yt-dlp` + `ffmpeg`) indirme yöneticisi ve tarayıcı eklentisi (Chrome MV3, Firefox, Safari) sistemidir.
+**HB Download Manager**, Qt 6 / C++17 ile yazılmış yüksek hızlı, çok parçalı (HTTP Range 1–16 segment, paralel bağlantı sınırı 6) dosya ve medya (`yt-dlp` + `ffmpeg`) indirme yöneticisi ve tarayıcı eklentisi (Chrome MV3, Firefox, Safari) sistemidir. Linux ve macOS üzerinde çapraz platform olarak çalışır.
 
 ### Ana Bileşenler
 - **Motor (`src/core/`):**
-  - `SegmentedDownloader`: HTTP Range parçalama (`RangePlanner`), güçlü ETag / `If-Range` doğrulaması, tek akış (200) fallback, stall dedektörü (monotonik saat), `m_generation` sayacı ile yarışsız retry, `fdatasync` tabanlı durable snapshot.
-  - `VideoDownloader`: `yt-dlp` ve `ffmpeg` alt süreç grubu yönetimi (`setpgid`), asenkron versiyon önbellekleme, rastgele `HBDM_FILE_<hex>:` işaretçisi ve dizin dışına çıkma (path confinement) kontrolü.
+  - `SegmentedDownloader`: HTTP Range parçalama (`RangePlanner`), güçlü ETag / `If-Range` doğrulaması, tek akış (200) fallback, stall dedektörü (monotonik saat), `m_generation` sayacı ile yarışsız retry, `fdatasync` (Linux) / `fsync` (macOS) tabanlı durable snapshot, `posix_fallocate` (Linux) / `fcntl(F_PREALLOCATE)` + `ftruncate` (macOS) disk ön-ayırma.
+  - `VideoDownloader`: `yt-dlp`, `ffmpeg` ve `node` alt süreç grubu yönetimi (`setpgid`), macOS Finder/Native-Host minimal `PATH` ortamları için `/opt/homebrew/bin` ve `/usr/local/bin` otomatik keşfi ve `QProcessEnvironment` zenginleştirmesi, asenkron versiyon önbellekleme, rastgele `HBDM_FILE_<hex>:` işaretçisi ve dizin dışına çıkma (path confinement) kontrolü.
   - `DownloadManager`: Kuyruk, eşzamanlılık, atomik JSON durum kaydı, bozuk durum dosyası karantinası, yetim `.dm-*.part` temizliği.
 - **Yerel Köprü & Güvenlik (`src/server/LocalServer.*`, `src/utils/BridgeToken.h`, `src/native_host/`):**
   - `127.0.0.1:48213` üzerinde HTTP sunucusu.
@@ -17,64 +17,50 @@ Son Güncelleme: 2026-10-30
   - Diğer tüm istekler (`POST /download`, `GET /downloads`, `POST /action`) `X-HBDM-Ts`, `X-HBDM-Nonce`, `X-HBDM-Sig` başlıklarıyla `HMAC-SHA256` imzalıdır; ±30 sn zaman penceresi ve 120 sn replay önbelleği vardır.
   - Chrome sabit eklenti kimliği (`manifest.json` içindeki `key`): `fmlcahmlpfmfnnemigpbbbnmkikepjko`.
 - **Arayüz (`src/ui/`, `resources/`):**
-  - `MainWindow`, `NewDownloadDialog` (URL kuyruğu, boş alan ve dosya çakışma kontrolü, video kalite seçimi), `DownloadDetailDialog`, `SettingsDialog`, `TrayManager`, `Theme` (`resources/theme.qss` + gömülü IBM Plex Sans fontları), `DownloadDelegates`.
-  - Kaynak dil Türkçe, İngilizce çeviri `translations/hbdm_en.ts` (`:/i18n/` altına gömülü).
+  - `MainWindow`, `NewDownloadDialog`, `DownloadDetailDialog`, `SettingsDialog`, `TrayManager`, `Theme` (`resources/theme.qss` + gömülü IBM Plex Sans fontları), `DownloadDelegates`.
+  - Kaynak dil Türkçe, İngilizce çeviri `translations/hbdm_en.ts` (`:/i18n/` altına gömülü, 221/221 tamamlanmış çeviri).
 
 ---
 
 ## 2. Linux Tarafında Tamamlanan Durum (`development` dalı)
-- 3 turluk kapsamlı kod ve güvenlik denetimi (Review 1, 2, 3) + kullanıcı kabul testleri tamamlandı.
-- Hem `qmake` (`./run_tests.sh`) hem `CMake` (`ctest --test-dir build --output-on-failure`) %100 geçer durumda:
-  - `test_rangeplanner` (8/8), `test_range_validation` (10/10), `test_pathutils`, `test_json_roundtrip`, `test_bridge_auth` (20/20), `test_download_lifecycle`, `test_engine_integration` (19/19 — 16 MiB çok segmentli yük), `test_server.py --self-test` (13/13), `node --check`, `check_version.sh` (`1.3.0`).
-- Yeni modern tema (`Theme`, `DownloadDelegates`, `theme.qss`) eklendi.
+- 3 turluk kapsamlı kod ve güvenlik denetimi + kullanıcı kabul testleri tamamlandı.
+- Hem `qmake` (`./run_tests.sh`) hem `CMake` (`ctest --test-dir build --output-on-failure`) %100 geçer durumda.
 
 ---
 
-## 3. macOS Porting Yapılacaklar Listesi (`mac-development` dalı)
+## 3. macOS Portu Tamamlanan Çalışmalar (`mac-development` dalı)
+Apple Silicon (`arm64`, Qt 6.12.0, AppleClang 21.0.0, CMake 4.4.5, Node v26.13.0, `yt-dlp`, `ffmpeg`) ortamında tüm port fazları ve doğrulama kapıları **0 hata, 0 uyarı ve %100 test başarısı** ile tamamlandı:
 
-MacBook üzerinde geliştirme yaparken sırasıyla ele alınacak teknik maddeler:
-
-### A. Derleme Kırıcı POSIX Farkları (`src/core/SegmentedDownloader.cpp`) — İLK ÖNCELİK
-1. **`pwrite64` -> `pwrite` (`SegmentedDownloader.cpp:32`):**
-   - Linux'ta `::pwrite64(...)` kullanılıyor. macOS (Darwin)'de `off_t` zaten 64-bit'tir ve `pwrite64` fonksiyonu yoktur.
-   - Çözüm: `#ifdef Q_OS_MACOS` (veya `#ifndef Q_OS_LINUX`) altında standart `::pwrite(...)` kullanılmalı.
-2. **`fdatasync` -> `fsync` (`SegmentedDownloader.cpp:140, 628`):**
-   - macOS `<unistd.h>` içinde `fdatasync` bildirimi bulunmaz (veya yalnızca syscall olarak gizlidir).
-   - Çözüm: `#ifdef Q_OS_MACOS` altında `::fsync(m_fileFd)` kullanılmalı.
-3. **`posix_fallocate` -> `fcntl(F_PREALLOCATE)` (`SegmentedDownloader.cpp:605`):**
-   - macOS'ta `posix_fallocate` yoktur.
-   - Çözüm: `#ifdef Q_OS_MACOS` altında `fstore_t store = {F_ALLOCATECONTIG, F_PEOFPOSMODE, 0, total, 0};` ile `fcntl(fd, F_PREALLOCATE, &store)` denenmeli (başarısız olursa `F_ALLOCATEALL`), ardından `ftruncate(fd, total)` çağrılmalı; `ENOSPC` durumunda dosya boyutu `0`'a geri çekilmeli.
-
-### B. Süreç, Dizin ve Binary Keşfi (`VideoDownloader`, `BridgeToken`, `main.cpp`)
-4. **Homebrew Binary Yolları (`src/core/VideoDownloader.cpp`):**
-   - macOS GUI uygulamaları Finder/LaunchServices veya Native Host üzerinden başlatıldığında `PATH` genellikle yalnızca `/usr/bin:/bin:/usr/sbin:/sbin` içerir; `/opt/homebrew/bin` (Apple Silicon) ve `/usr/local/bin` (Intel Mac) `PATH` içinde olmayabilir!
-   - `yt-dlp` ve `ffmpeg` aranırken ve çalıştırılırken (`QProcessEnvironment`) `/opt/homebrew/bin` ve `/usr/local/bin` dizinleri mutlaka kontrol edilmeli ve alt süreç `PATH` ortamına eklenmelidir.
-5. **Yapılandırma ve Token Dizinleri (`BridgeToken.h`, `DownloadManager.cpp`, `test_guard.h`):**
-   - `BridgeToken.h` şu an `$XDG_CONFIG_HOME` boşsa `~/.config/hb-download-manager` kullanıyor (`native_host_main.cpp` ve ana uygulama aynı yolu paylaşıyor — bu tutarlılık bozulmamalı!).
-   - `QStandardPaths::RuntimeLocation` macOS'ta boş dönebilir veya `~/Library/Caches/TemporaryItems` dönebilir; `main.cpp` içindeki tek-örnek (single-instance) `QLockFile` + `QLocalServer` soket yolu uzunluk sınırı (`sun_path` macOS'ta maks 104 bayt!) kontrol edilmeli.
-6. **`.app` Bundle vs Konsol İkilisi (`CMakeLists.txt`, `hb-download-manager.pro`, `native_host_main.cpp`):**
-   - qmake varsayılan olarak macOS'ta `hb-download-manager.app` bundle üretir (`hbdm-native-host.pro` içinde `CONFIG -= app_bundle` zaten var).
-   - `native_host_main.cpp` içindeki `launchMainApplication()` fonksiyonu macOS'ta hem yanındaki binary'yi hem de `.app` bundle içindeki yolu (`.../hb-download-manager.app/Contents/MacOS/hb-download-manager` veya `open -a`) bulabilmelidir.
-   - `run_tests.sh` içindeki test çalıştırıcı macOS'ta `qmake` test hedefleri `CONFIG -= app_bundle` değilse `.app` üretmemesi için `tests/tests.pro` ve `run_tests.sh` (`md5sum` yerine macOS'ta `md5 -q` uyumu, `nproc` yerine `sysctl -n hw.ncpu` uyumu!) güncellenmelidir.
-
-### C. Tarayıcı Native Host & macOS UI İnce Ayarları
-7. **Native Host Kurulumu (`./hbdm-native-host --install`):**
-   - `native_host_main.cpp` içinde `#ifdef Q_OS_MACOS` için `~/Library/Application Support/Google/Chrome/NativeMessagingHosts` (ve Chromium, Brave, Edge, Opera, Vivaldi, Firefox) yolları mevcuttur; MacBook üzerinde çalıştırılıp gerçek Chrome ile doğrulanacak.
-8. **macOS UI & Sistem Tepsisi (`MainWindow`, `TrayManager`):**
-   - macOS Menu Bar ikonu görünürlüğü, `Cmd+Q` / Dock'tan çıkış davranışı ve Retina ekranlarda QSS/ikon ölçeklemesi kontrol edilecek.
+1. **POSIX ve Motor Uyumluluğu (`src/core/SegmentedDownloader.h/.cpp`, `src/main.cpp`):**
+   - glibc'ye özgü `off64_t` imzaları taşınabilir `qint64` / 64-bit `off_t` (`static_assert(sizeof(off_t) >= 8)`) ile değiştirildi; Linux'ta `::pwrite64`, macOS'ta `::pwrite` kullanıldı.
+   - `syncFileData(int fd)` yardımcısıyla macOS'ta `::fsync`, Linux'ta `::fdatasync` çağrıldı.
+   - macOS ön-ayırma için `fcntl(m_fileFd, F_PREALLOCATE, &store)` (`F_ALLOCATECONTIG` -> `F_ALLOCATEALL` fallback) + `::ftruncate` ve `ENOSPC`/`EFBIG` durumunda `ftruncate(fd, 0)` geri alma eklendi.
+   - `main.cpp` içinde `SOCK_CLOEXEC` bulunmayan Darwin için `socketpair` + `fcntl(FD_CLOEXEC)` fallback'i eklendi.
+   - macOS 104 baytlık `sockaddr_un.sun_path` sınırına karşı tek-örnek `QLocalServer` soket yolu `<= 96` bayt ile sınırlandırıldı (gerekirse `/tmp/hbdm-<uid>/s.sock`, `0700` ve `st_uid` doğrulamalı).
+2. **Homebrew Araç Keşfi ve Native Host (`src/core/VideoDownloader.cpp`, `src/native_host/native_host_main.cpp`):**
+   - `VideoDownloader` içinde `/opt/homebrew/bin` ve `/usr/local/bin` dizinleri hem ikili aramasına hem de alt süreç `QProcessEnvironment` `PATH` değişkenine eklendi (minimal `PATH=/usr/bin:/bin` ile canlı doğrulandı).
+   - `native_host_main.cpp` içinde Chrome, Chrome Beta, Chrome Canary, Chromium, Brave, Edge, Opera, Vivaldi, Arc ve Firefox manifest yolları ile `.app` bundle / düz ikili `launchMainApplication()` keşfi eklendi.
+3. **macOS Masaüstü Deneyimi (`src/ui/MainWindow.cpp`, `src/ui/TrayManager.cpp`, `src/main.cpp`, `translations/hbdm_en.ts`):**
+   - macOS'ta pencere ve menü çubuğu ipucu başlığı `"HB Download Manager"` yapıldı.
+   - `QuitRole`, `AboutRole`, `PreferencesRole` (`Cmd+,`) menü rolleri, `Qt::Key_Backspace` ile silme kısayolu, Dock ikonuna tıklayınca gizli pencereyi geri getiren `QEvent::ApplicationActivate` filtresi ve `hbdmQuitting` `closeEvent` koruması eklendi.
+4. **Derleme Sistemleri, APFS ve Test İzolasyonu (`CMakeLists.txt`, `*.pro`, `run_tests.sh`, `tests/test_guard.h`):**
+   - **Kritik macOS TestGuard Bulgusu:** macOS'ta CoreFoundation ev dizinini `QApplication` başlangıcında (`initTestCase()` öncesinde) önbelleğe alır ve `NativeFormat` `QSettings` (`CFPreferences`) `QSettings::setPath()` çağrısını yoksayar. `tests/test_guard.h` içine `main()` öncesi çalışan `MacEarlySandbox` eklenerek `HOME` ve `CFFIXED_USER_HOME` geçici dizine yönlendirildi; hem `QStandardPaths` hem `.plist` dosyaları gerçek kullanıcı dizininden %100 izole edildi. Ayrıca Foundation `stringByStandardizingPath`'in `/private` önekini kırpmasına karşı `TestGuard::sandboxPath()` uyumlu hale getirildi.
+   - **Kritik APFS Büyük/Küçük Harf Bulgusu:** Büyük/küçük harf duyarsız APFS üzerinde depo kökündeki `VERSION` dosyası, C++ standart kütüphanesinin `#include <version>` başlığıyla çakışıyordu; `hb-download-manager.pro` ve `hbdm-native-host.pro` içine `macx { CONFIG += no_include_pwd; CONFIG -= depend_includepath; ... }` eklendi.
+   - `CMakeLists.txt` içinde macOS `.framework` üst dizin RPATH çözümlemesi, `BUNDLE DESTINATION .` ve `if(UNIX AND NOT APPLE)` kurulum korumaları eklendi.
+   - `run_tests.sh` macOS `/bin/bash` 3.2 ile tam uyumlu hale getirildi (`declare -A` kaldırıldı, `md5 -q` ve `sysctl -n hw.ncpu` eklendi, `~/Library/Preferences` güvenlik kontrolü eklendi).
 
 ---
 
-## 4. MacBook Hızlı Başlangıç Komutları
+## 4. Hızlı Derleme ve Test Komutları (macOS)
 ```bash
-# Gerekli paketler (Apple Silicon / Intel Homebrew)
-brew install qt yt-dlp ffmpeg cmake node python3
-
-# Qt6 PATH ayarı (Apple Silicon için)
-export PATH="/opt/homebrew/opt/qt/bin:$PATH"
-
-# CMake ile derleme ve test
-cmake -S . -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+# CMake ile derleme ve 13/13 CTest doğrulaması
+cmake -S . -B build
 cmake --build build -j"$(sysctl -n hw.ncpu)"
 ctest --test-dir build --output-on-failure
+
+# qmake tabanlı tam test ve güvenlik doğrulaması (Bash 3.2 uyumlu)
+./run_tests.sh
+
+# Tarayıcı Native Messaging Host kaydı
+./build/hbdm-native-host --install
 ```
