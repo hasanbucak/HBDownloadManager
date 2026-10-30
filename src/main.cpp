@@ -33,15 +33,19 @@
 
 #ifdef Q_OS_MACOS
 #include <QEvent>
+#include <QTimer>
 namespace {
 class MacDockReopenFilter : public QObject {
 public:
     explicit MacDockReopenFilter(MainWindow *window, QObject *parent = NULL)
-        : QObject(parent), m_window(window) {}
+        : QObject(parent), m_window(window), m_armed(false) {
+        QTimer::singleShot(600, this, [this]() { m_armed = true; });
+    }
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
-        if (watched == qApp && event->type() == QEvent::ApplicationActivate && m_window != NULL) {
+        if (m_armed && watched == qApp && event->type() == QEvent::ApplicationActivate && m_window != NULL) {
             if (!m_window->isVisible()
+                && MacPlatform::isDockIconVisible()
                 && QApplication::activeModalWidget() == NULL
                 && QApplication::activePopupWidget() == NULL
                 && !QCoreApplication::instance()->property("hbdmQuitting").toBool()) {
@@ -52,6 +56,7 @@ protected:
     }
 private:
     MainWindow *m_window;
+    bool m_armed;
 };
 }
 #endif
@@ -330,6 +335,10 @@ int main(int argc, char *argv[]) {
         mainWindow.restoreAndActivate();
     } else {
         mainWindow.syncDockIconVisibility();
+#ifdef Q_OS_MACOS
+        QTimer::singleShot(0, &mainWindow, &MainWindow::syncDockIconVisibility);
+        QTimer::singleShot(200, &mainWindow, &MainWindow::syncDockIconVisibility);
+#endif
     }
 
 #ifdef Q_OS_MACOS

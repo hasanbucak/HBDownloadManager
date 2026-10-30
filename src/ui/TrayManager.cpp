@@ -71,9 +71,17 @@ void TrayManager::show() {
 }
 
 void TrayManager::onTrayIconActivated(QSystemTrayIcon::ActivationReason reason) {
+#ifdef Q_OS_MACOS
+    // On macOS, a single click on the menu-bar icon already opens contextMenu();
+    // toggling the window on Trigger as well would fight with "Göster / Gizle".
+    if (reason == QSystemTrayIcon::DoubleClick) {
+        onShowHideClicked();
+    }
+#else
     if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
         onShowHideClicked();
     }
+#endif
 }
 
 void TrayManager::onShowHideClicked() {
