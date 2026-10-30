@@ -7,6 +7,10 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 
 project(hb-download-manager-linux VERSION ${HBDM_VERSION} LANGUAGES CXX)
 
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -53,6 +57,7 @@ set(SOURCES
     src/server/LocalServer.cpp
     src/utils/PathUtils.cpp
     src/utils/MediaHosts.cpp
+    src/utils/AutoStart.cpp
     src/utils/ClipboardWatcher.cpp
     src/ui/NewDownloadDialog.cpp
     src/ui/DownloadDetailDialog.cpp
@@ -63,6 +68,9 @@ set(SOURCES
     src/ui/DownloadDelegates.cpp
     resources/resources.qrc
 )
+if(APPLE)
+    list(APPEND SOURCES src/utils/MacPlatform.mm)
+endif()
 
 add_executable(hb-download-manager ${SOURCES})
 target_link_libraries(hb-download-manager PRIVATE
@@ -71,6 +79,9 @@ target_link_libraries(hb-download-manager PRIVATE
     Qt${QT_VERSION_MAJOR}::Widgets
     Qt${QT_VERSION_MAJOR}::Network
 )
+if(APPLE)
+    target_link_libraries(hb-download-manager PRIVATE "-framework AppKit")
+endif()
 
 target_include_directories(hb-download-manager PRIVATE
     src
@@ -162,7 +173,8 @@ if(BUILD_TESTS)
             QT_LIBS Network)
 
         hbdm_add_test(test_pathutils
-            SOURCES tests/test_pathutils.cpp src/utils/PathUtils.cpp src/utils/MediaHosts.cpp)
+            SOURCES tests/test_pathutils.cpp src/utils/PathUtils.cpp src/utils/MediaHosts.cpp
+                    src/utils/AutoStart.cpp src/core/DownloadItem.cpp)
 
         hbdm_add_test(test_json_roundtrip
             SOURCES tests/test_json_roundtrip.cpp src/core/DownloadItem.cpp src/utils/PathUtils.cpp)

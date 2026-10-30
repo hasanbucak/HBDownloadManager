@@ -11,6 +11,9 @@ macx {
     MOC_DIR = build_app_moc
     RCC_DIR = build_app_rcc
     UI_DIR = build_app_ui
+    HEADERS += src/utils/MacPlatform.h
+    OBJECTIVE_SOURCES += src/utils/MacPlatform.mm
+    LIBS += -framework AppKit
 }
 
 # One version for everything: the VERSION file (see scripts/check_version.sh)
@@ -29,6 +32,7 @@ HEADERS += src/core/SegmentInfo.h \
            src/server/LocalServer.h \
            src/utils/PathUtils.h \
            src/utils/MediaHosts.h \
+           src/utils/AutoStart.h \
            src/utils/ClipboardWatcher.h \
            src/ui/NewDownloadDialog.h \
            src/ui/DownloadDetailDialog.h \
@@ -47,6 +51,7 @@ SOURCES += src/main.cpp \
            src/server/LocalServer.cpp \
            src/utils/PathUtils.cpp \
            src/utils/MediaHosts.cpp \
+           src/utils/AutoStart.cpp \
            src/utils/ClipboardWatcher.cpp \
            src/ui/NewDownloadDialog.cpp \
            src/ui/DownloadDetailDialog.cpp \

@@ -15,6 +15,8 @@
 
 class DownloadTableDelegate;
 class QTimer;
+class QToolButton;
+class QShowEvent;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -25,11 +27,13 @@ public:
     void setServerStatus(bool listening, quint16 port, const QString &errorMsg = QString());
     // Adds a download; when the same link is already in flight the existing row is selected instead
     void submitDownload(const DownloadItem &item, bool startImmediately);
+    void restoreAndActivate();
 
 public slots:
     void onUrlDetected(const QUrl &url);
     // Opens an empty "new download" dialog through the same queue (tray menu, toolbar)
     void requestNewDownload();
+    void syncDockIconVisibility();
 
 private slots:
     void onNewDownloadClicked();
@@ -53,12 +57,15 @@ private slots:
     void onEnterPressed();
     void onSearchChanged(const QString &text);
     void onBusyTick();
+    void onSpeedLimitChanged(qint64 kbps);
+    void onCustomSpeedLimitTriggered();
 
 signals:
     // The window was hidden to the tray instead of closing (TrayManager shows a one-time hint)
     void atHiddenToTray();
 
 protected:
+    void showEvent(QShowEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -116,6 +123,7 @@ private:
     QLabel *m_pageMeta;
 
     QLabel *m_statusSpeedLabel;
+    QToolButton *m_speedLimitBtn;
     QLabel *m_statusActiveLabel;
     QLabel *m_statusServerLabel;
     QLabel *m_statusBridgeDot;

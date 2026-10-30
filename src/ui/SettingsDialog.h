@@ -28,10 +28,16 @@ private:
 
     QLineEdit *m_directoryEdit;
     QPushButton *m_browseBtn;
+    QCheckBox *m_organizeCategoryCheck;
     QSpinBox *m_segmentsSpin;
     QSpinBox *m_concurrentSpin;
+    QSpinBox *m_speedLimitSpin;
     QSpinBox *m_portSpin;
     QCheckBox *m_clipboardCheck;
+    QCheckBox *m_autoStartCheck;
+#ifdef Q_OS_MACOS
+    QCheckBox *m_hideDockCheck;
+#endif
     QPushButton *m_installBtn;
     QPushButton *m_okBtn;
     QPushButton *m_cancelBtn;

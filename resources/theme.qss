@@ -394,6 +394,27 @@ QStatusBar QLabel#bridgeLabel[ok="false"] {
 QStatusBar QLabel#toolsWarning, QLabel#warningLabel {
     color: @warning;
 }
+QStatusBar QToolButton#speedLimitButton {
+    background: transparent;
+    color: #a3aab3;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    font-size: 12px;
+    padding: 2px 8px;
+}
+QStatusBar QToolButton#speedLimitButton:hover,
+QStatusBar QToolButton#speedLimitButton:pressed {
+    background: @hover;
+    color: @text;
+    border-color: @border;
+}
+QStatusBar QToolButton#speedLimitButton[limited="true"] {
+    color: @accent;
+}
+QStatusBar QToolButton#speedLimitButton::menu-indicator {
+    image: none;
+    width: 0px;
+}
 
 /* Scroll bars: thin, no arrows */
 QScrollBar:vertical {

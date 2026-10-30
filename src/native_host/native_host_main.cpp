@@ -114,8 +114,12 @@ static bool installNativeHostManifests(const QString &hostBinaryPath) {
     return true;
 }
 
-static bool launchMainApplication() {
+static bool launchMainApplication(bool background = false) {
     const QString appDir = QCoreApplication::applicationDirPath();
+    QStringList launchArgs;
+    if (background) {
+        launchArgs << QStringLiteral("--background");
+    }
 #ifdef Q_OS_MACOS
     QStringList candidates;
     candidates << appDir + "/hb-download-manager"
@@ -128,12 +132,12 @@ static bool launchMainApplication() {
     for (int i = 0; i < candidates.size(); ++i) {
         const QFileInfo fi(candidates.at(i));
         if (fi.isFile() && fi.isExecutable()) {
-            return QProcess::startDetached(fi.absoluteFilePath(), QStringList());
+            return QProcess::startDetached(fi.absoluteFilePath(), launchArgs);
         }
     }
     const QString inPath = QStandardPaths::findExecutable(QStringLiteral("hb-download-manager"));
     if (!inPath.isEmpty()) {
-        return QProcess::startDetached(inPath, QStringList());
+        return QProcess::startDetached(inPath, launchArgs);
     }
     return false;
 #else
@@ -141,7 +145,7 @@ static bool launchMainApplication() {
     if (!QFile::exists(appPath)) {
         appPath = "hb-download-manager";
     }
-    return QProcess::startDetached(appPath, QStringList());
+    return QProcess::startDetached(appPath, launchArgs);
 #endif
 }
 
@@ -193,7 +197,7 @@ int main(int argc, char *argv[]) {
 
         QJsonObject resp;
         if (action == "launchApp") {
-            resp["ok"] = launchMainApplication();
+            resp["ok"] = launchMainApplication(msg["background"].toBool(false));
         } else if (action == "ping") {
             resp["ok"] = true;
         } else if (action == "getToken") {

@@ -4,6 +4,7 @@
 #include "DownloadDetailDialog.h"
 #include "../core/DownloadManager.h"
 #include "../utils/ClipboardWatcher.h"
+#include "../utils/MacPlatform.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -14,6 +15,7 @@
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QCloseEvent>
+#include <QShowEvent>
 #include <QInputDialog>
 #include <QProcess>
 #include <QApplication>
@@ -50,6 +52,7 @@ MainWindow::MainWindow(QWidget *parent)
       m_pageTitle(new QLabel(this)),
       m_pageMeta(new QLabel(this)),
       m_statusSpeedLabel(new QLabel(this)),
+      m_speedLimitBtn(new QToolButton(this)),
       m_statusActiveLabel(new QLabel(this)),
       m_statusServerLabel(new QLabel(this)),
       m_statusBridgeDot(new QLabel(this)),
@@ -73,6 +76,10 @@ MainWindow::MainWindow(QWidget *parent)
             this, SLOT(onItemUpdated(DownloadItem)));
     connect(&DownloadManager::instance(), SIGNAL(atItemRemoved(QString)),
             this, SLOT(onItemRemoved(QString)));
+    connect(&DownloadManager::instance(), SIGNAL(atSpeedLimitChanged(qint64)),
+            this, SLOT(onSpeedLimitChanged(qint64)));
+    connect(&DownloadManager::instance(), SIGNAL(atHideDockIconChanged(bool)),
+            this, SLOT(syncDockIconVisibility()));
 }
 
 namespace {
@@ -91,13 +98,13 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::saveWindowState() {
-    QSettings settings("HasanBucak", "hb-download-manager");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
     settings.setValue("window/geometry", saveGeometry());
     settings.setValue("window/state", QMainWindow::saveState());
 }
 
 void MainWindow::restoreWindowState() {
-    QSettings settings("HasanBucak", "hb-download-manager");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
     const QByteArray geo = settings.value("window/geometry").toByteArray();
     if (!geo.isEmpty()) {
         restoreGeometry(geo);
@@ -526,14 +533,81 @@ void MainWindow::setupStatusBar() {
     m_statusServerLabel->setObjectName("bridgeLabel");
     m_statusBridgeDot->setObjectName("bridgeDot");
     m_statusBridgeDot->setFixedSize(8, 8);
+    m_speedLimitBtn->setObjectName("speedLimitButton");
+    m_speedLimitBtn->setPopupMode(QToolButton::InstantPopup);
+    m_speedLimitBtn->setCursor(Qt::PointingHandCursor);
+    m_speedLimitBtn->setToolTip(tr("Küresel indirme hız sınırını değiştir"));
+
+    QMenu *limitMenu = new QMenu(m_speedLimitBtn);
+    const struct { const char *label; qint64 kbps; } presets[] = {
+        { "", 0 },
+        { "10 MB/s", 10240 },
+        { "5 MB/s", 5120 },
+        { "2 MB/s", 2048 },
+        { "1 MB/s", 1024 },
+        { "512 KB/s", 512 }
+    };
+    for (size_t i = 0; i < sizeof(presets) / sizeof(presets[0]); ++i) {
+        const qint64 kbps = presets[i].kbps;
+        const QString title = (kbps == 0) ? tr("Sınırsız") : QString::fromLatin1(presets[i].label);
+        QAction *act = limitMenu->addAction(title);
+        connect(act, &QAction::triggered, [kbps]() {
+            DownloadManager::instance().setSpeedLimitKbps(kbps);
+        });
+    }
+    limitMenu->addSeparator();
+    QAction *customAct = limitMenu->addAction(tr("Özel Hız Sınırı..."));
+    connect(customAct, SIGNAL(triggered()), this, SLOT(onCustomSpeedLimitTriggered()));
+    m_speedLimitBtn->setMenu(limitMenu);
+
     statusBar()->addWidget(m_statusActiveLabel);
     statusBar()->addWidget(m_statusSpeedLabel);
+    statusBar()->addWidget(m_speedLimitBtn);
     statusBar()->addPermanentWidget(m_statusToolsLabel);
     statusBar()->addPermanentWidget(m_statusBridgeDot);
     statusBar()->addPermanentWidget(m_statusServerLabel);
 
     m_statusSpeedLabel->setText(tr("Toplam Hız: 0 B/s"));
+    onSpeedLimitChanged(DownloadManager::instance().speedLimitKbps());
     m_statusServerLabel->setText(tr("Köprü: 127.0.0.1:48213 (Aktif)"));
+}
+
+void MainWindow::onSpeedLimitChanged(qint64 kbps) {
+    QString text;
+    if (kbps <= 0) {
+        text = tr("Hız Sınırı: Yok");
+    } else if (kbps >= 1024 && (kbps % 1024 == 0)) {
+        text = tr("Hız Sınırı: %1 MB/s").arg(kbps / 1024);
+    } else if (kbps >= 1024) {
+        text = tr("Hız Sınırı: %1 MB/s").arg(QString::number(kbps / 1024.0, 'f', 1));
+    } else {
+        text = tr("Hız Sınırı: %1 KB/s").arg(kbps);
+    }
+    m_speedLimitBtn->setText(text);
+    const bool limited = (kbps > 0);
+    if (m_speedLimitBtn->property("limited").toBool() != limited) {
+        m_speedLimitBtn->setProperty("limited", limited);
+        m_speedLimitBtn->style()->unpolish(m_speedLimitBtn);
+        m_speedLimitBtn->style()->polish(m_speedLimitBtn);
+    }
+}
+
+void MainWindow::onCustomSpeedLimitTriggered() {
+    const int current = static_cast<int>(qBound(static_cast<qint64>(0), DownloadManager::instance().speedLimitKbps(), static_cast<qint64>(1048576)));
+    bool ok = false;
+    const int value = QInputDialog::getInt(
+        this,
+        tr("Özel Hız Sınırı"),
+        tr("Maksimum toplam indirme hızı (KB/s, 0 = Sınırsız):"),
+        current,
+        0,
+        1048576,
+        256,
+        &ok
+    );
+    if (ok) {
+        DownloadManager::instance().setSpeedLimitKbps(static_cast<qint64>(value));
+    }
 }
 
 bool MainWindow::matchesFilter(const DownloadItem &it) const {
@@ -995,6 +1069,37 @@ void MainWindow::onTableContextMenu(const QPoint &pos) {
         QApplication::clipboard()->setText(urlText);
     });
 
+    if (state != DownloadStateCompleted) {
+        QAction *actRefreshUrl = menu.addAction(tr("İndirme Adresini Güncelle..."));
+        connect(actRefreshUrl, &QAction::triggered, [this, id, urlText]() {
+            bool ok = false;
+            const QString input = QInputDialog::getText(
+                this,
+                tr("İndirme Adresini Güncelle"),
+                tr("Yeni indirme bağlantısını girin (mevcut ilerleme korunur):"),
+                QLineEdit::Normal,
+                urlText,
+                &ok
+            );
+            if (!ok || input.trimmed().isEmpty()) {
+                return;
+            }
+            if (DownloadManager::instance().findItem(id) == NULL) {
+                return;
+            }
+            const QUrl newUrl(input.trimmed());
+            if (DownloadManager::instance().updateDownloadUrl(id, newUrl, true)) {
+                statusBar()->showMessage(tr("İndirme bağlantısı güncellendi, kaldığı yerden devam ediliyor..."), 6000);
+            } else {
+                QMessageBox::warning(
+                    this,
+                    tr("Geçersiz Bağlantı"),
+                    tr("Bağlantı güncellenemedi. Lütfen geçerli bir http veya https adresi girin.")
+                );
+            }
+        });
+    }
+
     menu.addSeparator();
     QAction *actRemove = menu.addAction(tr("Listeden Kaldır"));
     connect(actRemove, &QAction::triggered, [this, id]() {
@@ -1109,6 +1214,13 @@ void MainWindow::processUrlQueue() {
     while (!m_pendingUrls.isEmpty() && !QCoreApplication::instance()->property("hbdmQuitting").toBool()) {
         const QUrl url = m_pendingUrls.dequeue();
         NewDownloadDialog dlg(url, this);
+        if (!isVisible()) {
+            MacPlatform::activateApplication();
+            QTimer::singleShot(0, &dlg, [&dlg]() {
+                dlg.raise();
+                dlg.activateWindow();
+            });
+        }
         if (dlg.exec() == QDialog::Accepted) {
             submitDownload(dlg.downloadItem(), dlg.shouldStartImmediately());
         }
@@ -1116,6 +1228,38 @@ void MainWindow::processUrlQueue() {
         ClipboardWatcher::resetLastUrl();
     }
     m_dialogOpen = false;
+    if (!isVisible()) {
+        syncDockIconVisibility();
+    }
+}
+
+void MainWindow::restoreAndActivate() {
+    MacPlatform::setDockIconVisible(true);
+    show();
+    showNormal();
+    MacPlatform::activateApplication();
+    activateWindow();
+    raise();
+}
+
+void MainWindow::syncDockIconVisibility() {
+#ifdef Q_OS_MACOS
+    if (QCoreApplication::instance()->property("hbdmQuitting").toBool()) {
+        return;
+    }
+    const bool shouldShowDock = isVisible() ||
+                                !QSystemTrayIcon::isSystemTrayAvailable() ||
+                                !DownloadManager::instance().hideDockIcon();
+    MacPlatform::setDockIconVisible(shouldShowDock);
+    if (shouldShowDock && isVisible()) {
+        MacPlatform::activateApplication();
+    }
+#endif
+}
+
+void MainWindow::showEvent(QShowEvent *event) {
+    MacPlatform::setDockIconVisible(true);
+    QMainWindow::showEvent(event);
 }
 
 void MainWindow::onQuitTriggered() {
@@ -1154,6 +1298,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         hide();
         event->ignore();
         emit atHiddenToTray();
+        QTimer::singleShot(0, this, SLOT(syncDockIconVisibility()));
     } else {
         // Sistem tepsisi yoksa kapatma uygulamadan çıkış anlamına gelir
         if (DownloadManager::instance().activeCount() > 0) {

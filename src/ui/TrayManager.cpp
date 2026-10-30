@@ -3,10 +3,12 @@
 #include "MainWindow.h"
 #include "NewDownloadDialog.h"
 #include "../core/DownloadManager.h"
+#include "../utils/MacPlatform.h"
 #include <QApplication>
 #include <QIcon>
 #include <QMessageBox>
 #include <QSettings>
+#include <QTimer>
 
 TrayManager::TrayManager(MainWindow *mainWindow, QObject *parent)
     : QObject(parent),
@@ -79,10 +81,9 @@ void TrayManager::onShowHideClicked() {
 
     if (m_mainWindow->isVisible() && !m_mainWindow->isMinimized()) {
         m_mainWindow->hide();
+        QTimer::singleShot(0, m_mainWindow, SLOT(syncDockIconVisibility()));
     } else {
-        m_mainWindow->showNormal();
-        m_mainWindow->activateWindow();
-        m_mainWindow->raise();
+        m_mainWindow->restoreAndActivate();
     }
 }
 
@@ -107,6 +108,7 @@ void TrayManager::onResumeAllClicked() {
 
 void TrayManager::onQuitClicked() {
     if (DownloadManager::instance().activeCount() > 0) {
+        MacPlatform::activateApplication();
         int ret = QMessageBox::question(
             m_mainWindow, tr("Çıkış Onayı"),
             tr("Aktif indirmeler devam ediyor. Uygulamadan çıkmak istediğinizden emin misiniz?"),
@@ -124,7 +126,7 @@ void TrayManager::onQuitClicked() {
 
 void TrayManager::onHiddenToTray() {
     if (!QSystemTrayIcon::isSystemTrayAvailable() || !m_trayIcon->isVisible()) return;
-    QSettings settings("HasanBucak", "hb-download-manager");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
     if (settings.value("ui/trayHintShown", false).toBool()) return;
     m_trayIcon->showMessage(
         tr("HB Download Manager çalışmaya devam ediyor"),

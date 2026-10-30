@@ -1,5 +1,7 @@
 #include "SettingsDialog.h"
 #include "../core/DownloadManager.h"
+#include "../utils/AutoStart.h"
+#include <QCoreApplication>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -18,10 +20,16 @@ SettingsDialog::SettingsDialog(QWidget *parent)
     : QDialog(parent),
       m_directoryEdit(new QLineEdit(this)),
       m_browseBtn(new QPushButton(tr("Gözat..."), this)),
+      m_organizeCategoryCheck(new QCheckBox(tr("İndirmeleri dosya türüne göre alt klasörlere ayır (Video, Programs, Compressed...)"), this)),
       m_segmentsSpin(new QSpinBox(this)),
       m_concurrentSpin(new QSpinBox(this)),
+      m_speedLimitSpin(new QSpinBox(this)),
       m_portSpin(new QSpinBox(this)),
       m_clipboardCheck(new QCheckBox(tr("Panodaki bağlantıları izle: arşiv, program, video, ses, pdf/belge"), this)),
+      m_autoStartCheck(new QCheckBox(tr("Bilgisayar açıldığında arka planda başlat"), this)),
+#ifdef Q_OS_MACOS
+      m_hideDockCheck(new QCheckBox(tr("Pencere kapalıyken Dock simgesini gizle (Menü Çubuğu modu)"), this)),
+#endif
       m_installBtn(new QPushButton(tr("Tarayıcı Eklenti Köprüsünü Kur (1-Tık Kurulum)"), this)),
       m_okBtn(new QPushButton(tr("Kaydet"), this)),
       m_cancelBtn(new QPushButton(tr("İptal"), this)),
@@ -30,11 +38,17 @@ SettingsDialog::SettingsDialog(QWidget *parent)
 
     DownloadManager &dm = DownloadManager::instance();
     m_directoryEdit->setText(dm.defaultDirectory());
+    m_organizeCategoryCheck->setChecked(dm.organizeByCategory());
     m_segmentsSpin->setValue(dm.defaultSegments());
     m_concurrentSpin->setValue(dm.maxConcurrentDownloads());
+    m_speedLimitSpin->setValue(static_cast<int>(qBound(static_cast<qint64>(0), dm.speedLimitKbps(), static_cast<qint64>(1048576))));
     m_initialPort = dm.serverPort();
     m_portSpin->setValue(m_initialPort);
     m_clipboardCheck->setChecked(dm.clipboardMonitoringEnabled());
+    m_autoStartCheck->setChecked(AutoStart::isEnabled());
+#ifdef Q_OS_MACOS
+    m_hideDockCheck->setChecked(dm.hideDockIcon());
+#endif
 
     connect(m_browseBtn, SIGNAL(clicked()), this, SLOT(onBrowseClicked()));
     connect(m_okBtn, SIGNAL(clicked()), this, SLOT(onOkClicked()));
@@ -47,10 +61,14 @@ SettingsDialog::~SettingsDialog() {
 
 void SettingsDialog::setupUi() {
     setWindowTitle(tr("Ayarlar ve Tarayıcı Entegrasyonu"));
-    resize(560, 480);
+    resize(580, 560);
 
     m_segmentsSpin->setRange(1, 16);
     m_concurrentSpin->setRange(1, 10);
+    m_speedLimitSpin->setRange(0, 1048576);
+    m_speedLimitSpin->setSingleStep(256);
+    m_speedLimitSpin->setSpecialValueText(tr("Sınırsız"));
+    m_speedLimitSpin->setSuffix(" KB/s");
     m_portSpin->setRange(1024, 65535);
 
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
@@ -63,8 +81,10 @@ void SettingsDialog::setupUi() {
     dirLayout->addWidget(m_directoryEdit);
     dirLayout->addWidget(m_browseBtn);
     form->addRow(tr("Varsayılan Kayıt Yeri:"), dirLayout);
+    form->addRow(m_organizeCategoryCheck);
     form->addRow(tr("Varsayılan Bağlantı Sayısı (1-16):"), m_segmentsSpin);
     form->addRow(tr("Eşzamanlı İndirme Sayısı:"), m_concurrentSpin);
+    form->addRow(tr("Hız Sınırı:"), m_speedLimitSpin);
     form->addRow(tr("Köprü Portu:"), m_portSpin);
 
     QLabel *portNote = new QLabel(tr("Port değişikliği uygulama yeniden başlatıldıktan sonra geçerli olur. "
@@ -76,6 +96,10 @@ void SettingsDialog::setupUi() {
     form->addRow(portNote);
 
     form->addRow(m_clipboardCheck);
+    form->addRow(m_autoStartCheck);
+#ifdef Q_OS_MACOS
+    form->addRow(m_hideDockCheck);
+#endif
     mainLayout->addWidget(generalBox);
 
     QGroupBox *bridgeBox = new QGroupBox(tr("Tarayıcı Entegrasyonu"), this);
@@ -130,9 +154,20 @@ void SettingsDialog::onOkClicked() {
 
     DownloadManager &dm = DownloadManager::instance();
     dm.setDefaultDirectory(dir);
+    dm.setOrganizeByCategory(m_organizeCategoryCheck->isChecked());
     dm.setDefaultSegments(m_segmentsSpin->value());
     dm.setMaxConcurrentDownloads(m_concurrentSpin->value());
+    dm.setSpeedLimitKbps(static_cast<qint64>(m_speedLimitSpin->value()));
     dm.setClipboardMonitoringEnabled(m_clipboardCheck->isChecked());
+#ifdef Q_OS_MACOS
+    dm.setHideDockIcon(m_hideDockCheck->isChecked());
+#endif
+    if (m_autoStartCheck->isChecked() != AutoStart::isEnabled()) {
+        if (!AutoStart::setEnabled(m_autoStartCheck->isChecked(), QCoreApplication::applicationFilePath())) {
+            QMessageBox::warning(this, tr("Uyarı"),
+                                 tr("Otomatik başlatma ayarı güncellenemedi."));
+        }
+    }
 
     const quint16 newPort = static_cast<quint16>(m_portSpin->value());
     if (newPort != m_initialPort) {

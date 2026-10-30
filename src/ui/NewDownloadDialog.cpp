@@ -30,7 +30,8 @@ NewDownloadDialog::NewDownloadDialog(const QUrl &url, QWidget *parent)
       m_laterBtn(new QPushButton(tr("Daha Sonra İndir"), this)),
       m_cancelBtn(new QPushButton(tr("İptal"), this)),
       m_startImmediately(true),
-      m_isFileNameAuto(true) {
+      m_isFileNameAuto(true),
+      m_isDirectoryAuto(true) {
     setupUi();
 
     if (url.isValid()) {
@@ -75,10 +76,13 @@ NewDownloadDialog::NewDownloadDialog(const QUrl &url, QWidget *parent)
         m_segmentsCombo->setCurrentIndex(segIndex);
     }
     updateKindUi();
+    updateAutoDirectory();
 
     connect(m_urlEdit, SIGNAL(textChanged(QString)), this, SLOT(onUrlTextChanged(QString)));
     connect(m_fileNameEdit, SIGNAL(textEdited(QString)), this, SLOT(onFileNameTextEdited(QString)));
+    connect(m_directoryEdit, SIGNAL(textEdited(QString)), this, SLOT(onDirectoryTextEdited(QString)));
     connect(m_videoRadio, SIGNAL(toggled(bool)), this, SLOT(updateKindUi()));
+    connect(m_qualityCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onQualityIndexChanged(int)));
     connect(m_browseBtn, SIGNAL(clicked()), this, SLOT(onBrowseClicked()));
     connect(m_startBtn, SIGNAL(clicked()), this, SLOT(onStartClicked()));
     connect(m_laterBtn, SIGNAL(clicked()), this, SLOT(onLaterClicked()));
@@ -163,6 +167,34 @@ void NewDownloadDialog::onUrlTextChanged(const QString &text) {
 void NewDownloadDialog::onFileNameTextEdited(const QString &text) {
     Q_UNUSED(text);
     m_isFileNameAuto = false;
+    updateAutoDirectory();
+}
+
+void NewDownloadDialog::onDirectoryTextEdited(const QString &text) {
+    Q_UNUSED(text);
+    m_isDirectoryAuto = false;
+}
+
+void NewDownloadDialog::onQualityIndexChanged(int index) {
+    Q_UNUSED(index);
+    updateAutoDirectory();
+}
+
+void NewDownloadDialog::updateAutoDirectory() {
+    if (!m_isDirectoryAuto) {
+        return;
+    }
+    DownloadManager &dm = DownloadManager::instance();
+    const QString baseDir = dm.defaultDirectory();
+    DownloadKind kind = DownloadKindFile;
+    QString fileName;
+    if (m_videoRadio->isChecked()) {
+        const QString quality = m_qualityCombo->currentData().toString();
+        kind = (quality == "audio" ? DownloadKindAudio : DownloadKindVideo);
+    } else {
+        fileName = m_fileNameEdit->text().trimmed();
+    }
+    m_directoryEdit->setText(dm.resolveTargetDirectory(baseDir, kind, fileName));
 }
 
 void NewDownloadDialog::updateKindUi() {
@@ -185,11 +217,13 @@ void NewDownloadDialog::updateKindUi() {
     }
     m_fileNameEdit->setEnabled(!video);
     m_toolWarnLabel->setVisible(video && !VideoDownloader::isAvailable());
+    updateAutoDirectory();
 }
 
 void NewDownloadDialog::onBrowseClicked() {
     QString dir = QFileDialog::getExistingDirectory(this, tr("İndirme Dizinini Seç"), m_directoryEdit->text());
     if (!dir.isEmpty()) {
+        m_isDirectoryAuto = false;
         m_directoryEdit->setText(dir);
     }
 }

@@ -11,6 +11,7 @@
 #include "core/DownloadManager.h"
 #include "server/LocalServer.h"
 #include "utils/ClipboardWatcher.h"
+#include "utils/MacPlatform.h"
 #include "ui/MainWindow.h"
 #include "ui/TrayManager.h"
 #include "ui/NewDownloadDialog.h"
@@ -18,6 +19,7 @@
 
 #include <QLockFile>
 #include <QDir>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QSocketNotifier>
 #include <QTranslator>
@@ -39,10 +41,11 @@ public:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (watched == qApp && event->type() == QEvent::ApplicationActivate && m_window != NULL) {
-            if (!m_window->isVisible() && !QCoreApplication::instance()->property("hbdmQuitting").toBool()) {
-                m_window->showNormal();
-                m_window->activateWindow();
-                m_window->raise();
+            if (!m_window->isVisible()
+                && QApplication::activeModalWidget() == NULL
+                && QApplication::activePopupWidget() == NULL
+                && !QCoreApplication::instance()->property("hbdmQuitting").toBool()) {
+                m_window->restoreAndActivate();
             }
         }
         return QObject::eventFilter(watched, event);
@@ -76,6 +79,11 @@ int main(int argc, char *argv[]) {
     app.setApplicationVersion(QStringLiteral(HBDM_VERSION));
     app.setOrganizationName("HasanBucak");
     app.setOrganizationDomain("hasanbucak.com");
+    const QString sandboxSettingsDir = qEnvironmentVariable("HBDM_SANDBOX_SETTINGS_DIR");
+    if (!sandboxSettingsDir.isEmpty()) {
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, sandboxSettingsDir);
+    }
     app.setWindowIcon(QIcon(":/icons/app_icon.png"));
     // One typeface, palette and style sheet for every window (before any widget exists)
     Theme::apply(app);
@@ -177,6 +185,23 @@ int main(int argc, char *argv[]) {
 
     if (!isFirstInstance) {
         // Zaten çalışan bir kopya var! Komut satırı argümanlarını mevcut örneğe ilet
+        const QStringList earlyArgs = app.arguments();
+        const bool silentLaunch = earlyArgs.contains("--background") ||
+                                  earlyArgs.contains("--minimized") ||
+                                  earlyArgs.contains("--tray");
+        QByteArray payload;
+        for (int i = 1; i < earlyArgs.size(); ++i) {
+            const QString arg = earlyArgs.at(i);
+            if (arg == "--url" && i + 1 < earlyArgs.size()) {
+                payload.append(earlyArgs.at(++i).toUtf8()).append('\n');
+            } else if (arg.startsWith("http://") || arg.startsWith("https://")) {
+                payload.append(arg.toUtf8()).append('\n');
+            }
+        }
+        if (payload.isEmpty() && silentLaunch) {
+            return 0;
+        }
+
         // The first instance may hold the lock but not listen yet: retry for about 3 s
         QLocalSocket socket;
         bool connected = false;
@@ -189,18 +214,8 @@ int main(int argc, char *argv[]) {
             }
         }
         if (connected) {
-            QStringList args = app.arguments();
-            QByteArray payload;
-            for (int i = 1; i < args.size(); ++i) {
-                QString arg = args.at(i);
-                if (arg == "--url" && i + 1 < args.size()) {
-                    payload.append(args.at(++i).toUtf8()).append('\n');
-                } else if (arg.startsWith("http://") || arg.startsWith("https://")) {
-                    payload.append(arg.toUtf8()).append('\n');
-                }
-            }
             if (payload.isEmpty()) {
-                payload.append('\n');
+                payload.append("SHOW\n");
             }
             socket.write(payload);
             socket.flush();
@@ -262,31 +277,28 @@ int main(int argc, char *argv[]) {
                 clientSocket->deleteLater();
 
                 QStringList lines = content.split('\n', Qt::SkipEmptyParts);
+                bool shouldShow = lines.isEmpty();
                 for (int i = 0; i < lines.size(); ++i) {
                     QString trimmed = lines.at(i).trimmed();
-                    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                    if (trimmed == "SHOW") {
+                        shouldShow = true;
+                    } else if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
                         QUrl url(trimmed);
                         if (url.isValid()) {
                             mainWindow.onUrlDetected(url);
                         }
                     }
                 }
-                mainWindow.show();
-                mainWindow.showNormal();
-                mainWindow.activateWindow();
-                mainWindow.raise();
+                if (shouldShow) {
+                    mainWindow.restoreAndActivate();
+                }
             });
-
-            mainWindow.show();
-            mainWindow.showNormal();
-            mainWindow.activateWindow();
-            mainWindow.raise();
         }
     });
 
     // Komut satırı argümanları kontrolü
     QStringList args = app.arguments();
-    bool startMinimized = args.contains("--minimized") || args.contains("--tray");
+    bool startMinimized = args.contains("--background") || args.contains("--minimized") || args.contains("--tray");
     if (!QSystemTrayIcon::isSystemTrayAvailable()) {
         startMinimized = false;
     }
@@ -315,7 +327,9 @@ int main(int argc, char *argv[]) {
     }
 
     if (!startMinimized) {
-        mainWindow.show();
+        mainWindow.restoreAndActivate();
+    } else {
+        mainWindow.syncDockIconVisibility();
     }
 
 #ifdef Q_OS_MACOS

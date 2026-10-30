@@ -27,10 +27,13 @@ private slots:
     void onLaterClicked();
     void onUrlTextChanged(const QString &text);
     void onFileNameTextEdited(const QString &text);
+    void onDirectoryTextEdited(const QString &text);
+    void onQualityIndexChanged(int index);
     void updateKindUi();
 
 private:
     void setupUi();
+    void updateAutoDirectory();
     // URL, folder (created if missing, must be writable), free space and "file exists" checks
     bool validateInputs();
 
@@ -50,6 +53,7 @@ private:
 
     bool m_startImmediately;
     bool m_isFileNameAuto;
+    bool m_isDirectoryAuto;
     // The name suggested from the URL: only a different name counts as explicit
     QString m_autoName;
     QString m_parkedFileName;  // file name hidden while Video is selected

@@ -332,10 +332,13 @@ async function sendToApp({ url, filename, referer, kind, quality, estimatedBytes
 
 // Launch the app through native messaging: Safari's app extension, or the host bundled with the app
 // (registered by the app in each browser's NativeMessagingHosts folder).
-async function launchApp() {
+async function launchApp(background = false) {
   if (!api.runtime.sendNativeMessage) return false;
   try {
-    const r = await api.runtime.sendNativeMessage(IS_SAFARI ? 'application.id' : NATIVE_HOST, { action: 'launchApp' });
+    const r = await api.runtime.sendNativeMessage(
+      IS_SAFARI ? 'application.id' : NATIVE_HOST,
+      { action: 'launchApp', background: !!background },
+    );
     return !!(r && r.ok);
   } catch {
     return false;
@@ -351,7 +354,7 @@ async function ensureApp(settings) {
   if (lastPingStatus !== 'offline') return null;
   if (!launching) {
     launching = (async () => {
-      if (!(await launchApp())) return null;
+      if (!(await launchApp(true))) return null;
       const until = Date.now() + 12000;
       while (Date.now() < until) {
         await new Promise((r) => setTimeout(r, 500));

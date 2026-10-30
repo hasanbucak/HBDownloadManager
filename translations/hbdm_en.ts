@@ -562,10 +562,65 @@ The Chrome, Opera, Firefox, Brave and Edge extensions are now ready.</translatio
         <translation>Confirm Quit</translation>
     </message>
     <message>
-        <location line="-32"/>
         <location line="+33"/>
         <source>Aktif indirmeler devam ediyor. Uygulamadan çıkmak istediğinizden emin misiniz?</source>
         <translation>Downloads are still in progress. Are you sure you want to quit the application?</translation>
+    </message>
+    <message>
+        <source>Küresel indirme hız sınırını değiştir</source>
+        <translation>Change the global download speed limit</translation>
+    </message>
+    <message>
+        <source>Sınırsız</source>
+        <translation>Unlimited</translation>
+    </message>
+    <message>
+        <source>Özel Hız Sınırı...</source>
+        <translation>Custom Speed Limit...</translation>
+    </message>
+    <message>
+        <source>Hız Sınırı: Yok</source>
+        <translation>Speed Limit: None</translation>
+    </message>
+    <message>
+        <source>Hız Sınırı: %1 MB/s</source>
+        <translation>Speed Limit: %1 MB/s</translation>
+    </message>
+    <message>
+        <source>Hız Sınırı: %1 KB/s</source>
+        <translation>Speed Limit: %1 KB/s</translation>
+    </message>
+    <message>
+        <source>Özel Hız Sınırı</source>
+        <translation>Custom Speed Limit</translation>
+    </message>
+    <message>
+        <source>Maksimum toplam indirme hızı (KB/s, 0 = Sınırsız):</source>
+        <translation>Maximum total download speed (KB/s, 0 = Unlimited):</translation>
+    </message>
+    <message>
+        <source>İndirme Adresini Güncelle...</source>
+        <translation>Update Download Address...</translation>
+    </message>
+    <message>
+        <source>İndirme Adresini Güncelle</source>
+        <translation>Update Download Address</translation>
+    </message>
+    <message>
+        <source>Yeni indirme bağlantısını girin (mevcut ilerleme korunur):</source>
+        <translation>Enter the new download link (existing progress is preserved):</translation>
+    </message>
+    <message>
+        <source>İndirme bağlantısı güncellendi, kaldığı yerden devam ediliyor...</source>
+        <translation>Download link updated, resuming from where it stopped...</translation>
+    </message>
+    <message>
+        <source>Geçersiz Bağlantı</source>
+        <translation>Invalid Link</translation>
+    </message>
+    <message>
+        <source>Bağlantı güncellenemedi. Lütfen geçerli bir http veya https adresi girin.</source>
+        <translation>The link could not be updated. Please enter a valid http or https address.</translation>
     </message>
 </context>
 <context>
@@ -941,6 +996,14 @@ The Chrome, Opera, Firefox, Brave and Edge extensions are now ready.</translatio
         <source>Parça dosyası hedef dosyaya taşınamadı: %1</source>
         <translation>The part file could not be moved to the target file: %1</translation>
     </message>
+    <message>
+        <source>Yeni bağlantı aralık (Range) isteklerini desteklemiyor; mevcut ilerleme korundu</source>
+        <translation>The new link does not support byte-range requests; existing progress was preserved</translation>
+    </message>
+    <message>
+        <source>Yeni bağlantıdaki dosya boyutu (%1) mevcut indirmeyle (%2) uyuşmuyor; mevcut ilerleme korundu</source>
+        <translation>The file size at the new link (%1) does not match the current download (%2); existing progress was preserved</translation>
+    </message>
 </context>
 <context>
     <name>SettingsDialog</name>
@@ -1052,6 +1115,34 @@ The Chrome, Opera, Firefox, Brave and Edge extensions are now ready.</translatio
 Tarayıcı eklentisinin de aynı portu kullanacak şekilde ayarlanması gerekebilir.</source>
         <translation>The bridge port was saved as %1. The change takes effect when the application is restarted.
 The browser extension may also need to be set to use the same port.</translation>
+    </message>
+    <message>
+        <source>İndirmeleri dosya türüne göre alt klasörlere ayır (Video, Programs, Compressed...)</source>
+        <translation>Organize downloads into category subfolders (Video, Programs, Compressed...)</translation>
+    </message>
+    <message>
+        <source>Bilgisayar açıldığında arka planda başlat</source>
+        <translation>Start in the background when the computer starts</translation>
+    </message>
+    <message>
+        <source>Pencere kapalıyken Dock simgesini gizle (Menü Çubuğu modu)</source>
+        <translation>Hide Dock icon when the window is closed (Menu Bar mode)</translation>
+    </message>
+    <message>
+        <source>Sınırsız</source>
+        <translation>Unlimited</translation>
+    </message>
+    <message>
+        <source>Hız Sınırı:</source>
+        <translation>Speed Limit:</translation>
+    </message>
+    <message>
+        <source>Uyarı</source>
+        <translation>Warning</translation>
+    </message>
+    <message>
+        <source>Otomatik başlatma ayarı güncellenemedi.</source>
+        <translation>The auto-start setting could not be updated.</translation>
     </message>
 </context>
 <context>
