@@ -84,6 +84,9 @@ private slots:
     void testResumeWithAllSegmentsDone();
     void testWeakEtagNeverSendsIfRange();
     void testSingleStreamAdoptsContentLength();
+    void testRefreshExpiredUrlResumesFromPartial();
+    void testRefreshUrlRejectsMismatchPreservingPart();
+    void testSpeedLimiterThrottlesAndCompletesCleanly();
 
 private:
     QByteArray fileSha256(const QString &filePath);
@@ -107,11 +110,11 @@ private:
 };
 
 void TestEngineIntegration::initTestCase() {
-    QString why;
-    QVERIFY2(TestGuard::enterSandbox(&why), qPrintable(why));
-
     m_serverProcess = NULL;
     m_counter = 0;
+
+    QString why;
+    QVERIFY2(TestGuard::enterSandbox(&why), qPrintable(why));
 
     m_payload = makePayload(kPayloadSize);
     m_expectedSha = sha256Hex(m_payload);
@@ -513,6 +516,133 @@ void TestEngineIntegration::testSingleStreamAdoptsContentLength() {
     QCOMPARE(r.m_item.m_totalBytes, static_cast<qint64>(kShrinkSize));
     QCOMPARE(QFileInfo(r.m_finalPath).size(), static_cast<qint64>(kShrinkSize));
     QCOMPARE(fileSha256(r.m_finalPath), m_shrinkSha);
+}
+
+void TestEngineIntegration::testRefreshExpiredUrlResumesFromPartial() {
+    DownloadItem saved;
+    {
+        QScopedPointer<SegmentedDownloader> d1(new SegmentedDownloader(makeItem(QStringLiteral("/many-segments"), 4)));
+        d1->start();
+        QVERIFY2(waitForReceived(*d1, 2 * 1024 * 1024, 60000), "no partial data arrived before pause");
+        d1->pause();
+        saved = d1->durableItem();
+    }
+    const qint64 partialBytes = saved.m_receivedBytes;
+    QVERIFY(partialBytes >= 2 * 1024 * 1024);
+    QVERIFY(partialBytes < kPayloadSize);
+    QCOMPARE(QFileInfo(saved.partFilePath()).size(), static_cast<qint64>(kPayloadSize));
+
+    // Simulate expired presigned link returning HTTP 403: .part and partial bytes must survive
+    saved.m_url = QUrl(m_serverBaseUrl + QStringLiteral("/forbidden"));
+    saved.m_originalUrl = saved.m_url;
+    {
+        SegmentedDownloader dExpired(saved);
+        QSignalSpy spy(&dExpired, &SegmentedDownloader::atFinished);
+        dExpired.start();
+        QVERIFY2(waitForSignal(spy, 30000), "expired link did not fail promptly");
+        QVERIFY(!spy.takeFirst().at(0).toBool());
+        saved = dExpired.durableItem();
+    }
+    QVERIFY(QFile::exists(saved.partFilePath()));
+    QCOMPARE(QFileInfo(saved.partFilePath()).size(), static_cast<qint64>(kPayloadSize));
+    QCOMPARE(saved.m_receivedBytes, partialBytes);
+
+    // Refresh URL to a fresh endpoint serving the same 16 MiB payload with a different ETag
+    saved.m_url = QUrl(m_serverBaseUrl + QStringLiteral("/normal?sig=fresh"));
+    saved.m_originalUrl = saved.m_url;
+    saved.m_etag.clear();
+    saved.m_errorMessage.clear();
+    saved.m_reprobeKeepSegments = true;
+
+    SegmentedDownloader dResumed(saved);
+    QSignalSpy spy(&dResumed, &SegmentedDownloader::atFinished);
+    dResumed.start();
+    QVERIFY2(waitForSignal(spy, 120000), "refreshed download did not finish");
+    const QList<QVariant> args = spy.takeFirst();
+    QVERIFY2(args.at(0).toBool(), qPrintable(args.at(1).toString()));
+
+    QVERIFY(!dResumed.item().m_reprobeKeepSegments);
+    QCOMPARE(dResumed.item().m_etag, QStringLiteral("\"normal-v1\""));
+    const QString finalPath = dResumed.item().m_finalPath;
+    QVERIFY(PathUtils::isInsideDir(finalPath, m_dir->path()));
+    QCOMPARE(QFileInfo(finalPath).size(), static_cast<qint64>(kPayloadSize));
+    QCOMPARE(fileSha256(finalPath), m_expectedSha);
+}
+
+void TestEngineIntegration::testRefreshUrlRejectsMismatchPreservingPart() {
+    DownloadItem saved;
+    {
+        QScopedPointer<SegmentedDownloader> d1(new SegmentedDownloader(makeItem(QStringLiteral("/many-segments"), 4)));
+        d1->start();
+        QVERIFY2(waitForReceived(*d1, 1024 * 1024, 60000), "no partial data arrived before pause");
+        d1->pause();
+        saved = d1->durableItem();
+    }
+    const qint64 partialBytes = saved.m_receivedBytes;
+    const QString partPath = saved.partFilePath();
+    QVERIFY(partialBytes > 0);
+    QCOMPARE(QFileInfo(partPath).size(), static_cast<qint64>(kPayloadSize));
+
+    // 1. Server without Range support (/ignore-range) must be rejected without wiping .part
+    saved.m_url = QUrl(m_serverBaseUrl + QStringLiteral("/ignore-range"));
+    saved.m_originalUrl = saved.m_url;
+    saved.m_etag.clear();
+    saved.m_reprobeKeepSegments = true;
+    {
+        SegmentedDownloader dNoRange(saved);
+        QSignalSpy spy(&dNoRange, &SegmentedDownloader::atFinished);
+        dNoRange.start();
+        QVERIFY2(waitForSignal(spy, 30000), "mismatch probe did not finish");
+        const QList<QVariant> args = spy.takeFirst();
+        QVERIFY(!args.at(0).toBool());
+        saved = dNoRange.durableItem();
+    }
+    QVERIFY(QFile::exists(partPath));
+    QCOMPARE(QFileInfo(partPath).size(), static_cast<qint64>(kPayloadSize));
+    QCOMPARE(saved.m_receivedBytes, partialBytes);
+    QCOMPARE(saved.m_segments.size(), 4);
+
+    // 2. Server with Range support but different file size (/half-size = 8 MiB vs 16 MiB)
+    saved.m_url = QUrl(m_serverBaseUrl + QStringLiteral("/half-size"));
+    saved.m_originalUrl = saved.m_url;
+    saved.m_etag.clear();
+    saved.m_reprobeKeepSegments = true;
+    {
+        SegmentedDownloader dWrongSize(saved);
+        QSignalSpy spy(&dWrongSize, &SegmentedDownloader::atFinished);
+        dWrongSize.start();
+        QVERIFY2(waitForSignal(spy, 30000), "wrong-size probe did not finish");
+        const QList<QVariant> args = spy.takeFirst();
+        QVERIFY(!args.at(0).toBool());
+        saved = dWrongSize.durableItem();
+    }
+    QVERIFY(QFile::exists(partPath));
+    QCOMPARE(QFileInfo(partPath).size(), static_cast<qint64>(kPayloadSize));
+    QCOMPARE(saved.m_receivedBytes, partialBytes);
+    QCOMPARE(saved.m_segments.size(), 4);
+}
+
+void TestEngineIntegration::testSpeedLimiterThrottlesAndCompletesCleanly() {
+    // 16 MiB capped at 5 MiB/s (~3.2 s theoretical minimum; loopback without cap finishes in <0.2 s)
+    SegmentedDownloader downloader(makeItem(QStringLiteral("/normal"), 4, QStringLiteral("throttled.bin")));
+    downloader.setSpeedLimit(5 * 1024 * 1024);
+    QCOMPARE(downloader.speedLimit(), static_cast<qint64>(5 * 1024 * 1024));
+
+    QSignalSpy spy(&downloader, &SegmentedDownloader::atFinished);
+    QElapsedTimer timer;
+    timer.start();
+    downloader.start();
+
+    QVERIFY2(waitForSignal(spy, 60000), "throttled download timed out");
+    const qint64 elapsedMs = timer.elapsed();
+    const QList<QVariant> args = spy.takeFirst();
+    QVERIFY2(args.at(0).toBool(), qPrintable(args.at(1).toString()));
+
+    QVERIFY2(elapsedMs >= 2200,
+             qPrintable(QStringLiteral("expected speed limiter to throttle 16 MiB @ 5 MiB/s, finished in %1 ms").arg(elapsedMs)));
+    const QString finalPath = downloader.item().m_finalPath;
+    QCOMPARE(QFileInfo(finalPath).size(), static_cast<qint64>(kPayloadSize));
+    QCOMPARE(fileSha256(finalPath), m_expectedSha);
 }
 
 QTEST_MAIN(TestEngineIntegration)

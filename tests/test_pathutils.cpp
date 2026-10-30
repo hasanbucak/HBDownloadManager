@@ -4,6 +4,8 @@
 #include <QDir>
 #include "PathUtils.h"
 #include "MediaHosts.h"
+#include "AutoStart.h"
+#include "DownloadItem.h"
 
 #include <QStandardPaths>
 #include <QFile>
@@ -31,6 +33,8 @@ private slots:
     void testSanitizeTruncationIsSurrogateSafe();
     void testUniqueTargetPathTruncationIsSurrogateSafe();
     void testIsInsideDir();
+    void testAutoStartEnableDisableAndEscaping();
+    void testCategorySubfolderMappingAndPkg();
 
 private:
     static QString emojiString(int count);
@@ -321,6 +325,60 @@ void TestPathUtils::testIsInsideDir() {
     QVERIFY(!PathUtils::isInsideDir(dir + "/file.bin", dir + "/does-not-exist"));
     QVERIFY(!PathUtils::isInsideDir(QString(), dir));
     QVERIFY(!PathUtils::isInsideDir(dir + "/file.bin", QString()));
+}
+
+void TestPathUtils::testAutoStartEnableDisableAndEscaping() {
+    QTemporaryDir fakeHome;
+    QVERIFY(fakeHome.isValid());
+
+    const QString entryPath = AutoStart::autoStartFilePath(fakeHome.path());
+    QVERIFY(entryPath.startsWith(fakeHome.path()));
+    QVERIFY(!AutoStart::isEnabled(fakeHome.path()));
+    QVERIFY(!QFile::exists(entryPath));
+
+    // Reject empty executable path
+    QVERIFY(!AutoStart::setEnabled(true, QString(), fakeHome.path()));
+    QVERIFY(!AutoStart::isEnabled(fakeHome.path()));
+
+    const QString exePath = fakeHome.path() + QStringLiteral("/HB Download & \"App\"/hb-download-manager");
+    QVERIFY(AutoStart::setEnabled(true, exePath, fakeHome.path()));
+    QVERIFY(AutoStart::isEnabled(fakeHome.path()));
+    QVERIFY(QFile::exists(entryPath));
+
+    QFile f(entryPath);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QString content = QString::fromUtf8(f.readAll());
+    f.close();
+    QVERIFY(content.contains(QStringLiteral("--background")));
+#ifdef Q_OS_MACOS
+    QVERIFY(content.contains(QStringLiteral("com.hasanbucak.hbdownloadmanager")));
+    QVERIFY(content.contains(QStringLiteral("<key>RunAtLoad</key>")));
+    QVERIFY(content.contains(QStringLiteral("&amp;")));
+#else
+    QVERIFY(content.contains(QStringLiteral("[Desktop Entry]")));
+    QVERIFY(content.contains(QStringLiteral("Exec=\"")));
+#endif
+
+    QVERIFY(AutoStart::setEnabled(false, exePath, fakeHome.path()));
+    QVERIFY(!AutoStart::isEnabled(fakeHome.path()));
+    QVERIFY(!QFile::exists(entryPath));
+}
+
+void TestPathUtils::testCategorySubfolderMappingAndPkg() {
+    QCOMPARE(DownloadItem::categorySubfolderName(FileCategoryAll), QString());
+    QCOMPARE(DownloadItem::categorySubfolderName(FileCategoryOther), QString());
+    QCOMPARE(DownloadItem::categorySubfolderName(FileCategoryImage), QStringLiteral("Images"));
+    QCOMPARE(DownloadItem::categorySubfolderName(FileCategoryMusic), QStringLiteral("Music"));
+    QCOMPARE(DownloadItem::categorySubfolderName(FileCategoryVideo), QStringLiteral("Video"));
+    QCOMPARE(DownloadItem::categorySubfolderName(FileCategoryPrograms), QStringLiteral("Programs"));
+    QCOMPARE(DownloadItem::categorySubfolderName(FileCategoryDocument), QStringLiteral("Documents"));
+    QCOMPARE(DownloadItem::categorySubfolderName(FileCategoryCompressed), QStringLiteral("Compressed"));
+
+    DownloadItem pkgItem(QUrl(QStringLiteral("https://example.org/installer.pkg")));
+    QCOMPARE(pkgItem.category(), FileCategoryPrograms);
+
+    DownloadItem dmgItem(QUrl(QStringLiteral("https://example.org/app.dmg")));
+    QCOMPARE(dmgItem.category(), FileCategoryPrograms);
 }
 
 QTEST_MAIN(TestPathUtils)

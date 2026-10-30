@@ -45,7 +45,11 @@ cpu_count() {
 
 # --- safety guard: the tests must never touch the real configuration -------------------------
 REAL_DIR="$HOME/.config/hb-download-manager"
-REAL_FILES=("$REAL_DIR/downloads.json" "$REAL_DIR/bridge-token")
+REAL_FILES=(
+    "$REAL_DIR/downloads.json"
+    "$REAL_DIR/bridge-token"
+    "$HOME/.config/autostart/hb-download-manager.desktop"
+)
 if [ "$(uname -s)" = "Darwin" ]; then
     MAC_PREFS="$HOME/Library/Preferences"
     REAL_FILES+=(
@@ -53,6 +57,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
         "$MAC_PREFS/hb-download-manager/bridge-token"
         "$MAC_PREFS/com.hasanbucak.hb-download-manager.plist"
         "$MAC_PREFS/com.hasanbucak.hb-download-manager-test-guard.plist"
+        "$HOME/Library/LaunchAgents/com.hasanbucak.hbdownloadmanager.plist"
     )
 fi
 

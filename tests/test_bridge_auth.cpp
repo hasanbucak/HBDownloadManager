@@ -13,6 +13,8 @@
 #include <QTemporaryDir>
 #include <QMessageAuthenticationCode>
 #include <QCryptographicHash>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <atomic>
 #include <thread>
 #include <vector>
@@ -130,6 +132,7 @@ private slots:
     void testSignedPostPassesAuth();
     void testDnsRebindingBlocked();
     void testPayloadTooLargeReturns413();
+    void testRefreshUrlBridgeAction();
     void testIdleSocketTimeout();
 
 private:
@@ -500,6 +503,46 @@ void TestBridgeAuth::testPayloadTooLargeReturns413() {
     QByteArray resp = sendRawHttpRequest(req);
     QVERIFY2(resp.startsWith("HTTP/1.1 413 Payload Too Large"), resp.constData());
     QVERIFY(resp.contains("\"payload too large\""));
+}
+
+void TestBridgeAuth::testRefreshUrlBridgeAction() {
+    ReqOpts createReq;
+    createReq.m_method = "POST";
+    createReq.m_path = "/download";
+    createReq.m_body = "{\"url\":\"http://127.0.0.1:9/expired.zip\",\"filename\":\"expired.zip\"}";
+    const QByteArray createResp = sendRawHttpRequest(buildRequest(createReq));
+    QVERIFY2(createResp.startsWith("HTTP/1.1 200 OK"), createResp.constData());
+
+    const int bodyPos = createResp.indexOf("\r\n\r\n");
+    QVERIFY(bodyPos != -1);
+    const QJsonObject created = QJsonDocument::fromJson(createResp.mid(bodyPos + 4)).object();
+    const QString id = created.value(QStringLiteral("id")).toString();
+    QVERIFY(!id.isEmpty());
+
+    // Invalid URL rejected with 400
+    ReqOpts badRefresh;
+    badRefresh.m_method = "POST";
+    badRefresh.m_path = "/action";
+    badRefresh.m_body = QStringLiteral("{\"id\":\"%1\",\"action\":\"refreshUrl\",\"url\":\"ftp://bad.example/x\"}").arg(id).toUtf8();
+    const QByteArray badResp = sendRawHttpRequest(buildRequest(badRefresh));
+    QVERIFY2(badResp.startsWith("HTTP/1.1 400"), badResp.constData());
+
+    // Valid URL accepted with 200
+    ReqOpts okRefresh;
+    okRefresh.m_method = "POST";
+    okRefresh.m_path = "/action";
+    okRefresh.m_body = QStringLiteral("{\"id\":\"%1\",\"action\":\"refreshUrl\",\"url\":\"http://127.0.0.1:9/fresh.zip\"}").arg(id).toUtf8();
+    const QByteArray okResp = sendRawHttpRequest(buildRequest(okRefresh));
+    QVERIFY2(okResp.startsWith("HTTP/1.1 200 OK"), okResp.constData());
+    QVERIFY(okResp.contains("\"ok\":true"));
+
+    // Clean up
+    ReqOpts rmReq;
+    rmReq.m_method = "POST";
+    rmReq.m_path = "/action";
+    rmReq.m_body = QStringLiteral("{\"id\":\"%1\",\"action\":\"remove\"}").arg(id).toUtf8();
+    const QByteArray rmResp = sendRawHttpRequest(buildRequest(rmReq));
+    QVERIFY2(rmResp.startsWith("HTTP/1.1 200 OK"), rmResp.constData());
 }
 
 void TestBridgeAuth::testIdleSocketTimeout() {

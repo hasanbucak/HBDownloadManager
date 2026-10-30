@@ -1,4 +1,5 @@
 #include <QTest>
+#include <QSignalSpy>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -33,6 +34,9 @@ private slots:
     void testSameLinkAllowedAgainWhenNotInFlight();
     void testDeleteFileKeepsFileSharedWithAnotherEntry();
     void testRemoveUnfinishedVideoCleansYtDlpFiles();
+    void testOrganizeByCategorySubfolders();
+    void testSpeedLimitAndDockIconPersistence();
+    void testUpdateDownloadUrlPreservesPartialProgress();
 };
 
 void TestDownloadLifecycle::initTestCase() {
@@ -527,6 +531,157 @@ void TestDownloadLifecycle::testRemoveUnfinishedVideoCleansYtDlpFiles() {
         QVERIFY2(QFile::exists(d.filePath(keep.at(i))), qPrintable(keep.at(i)));
     }
     QVERIFY(QFile::exists(outsideFile));
+}
+
+void TestDownloadLifecycle::testOrganizeByCategorySubfolders() {
+    DownloadManager &dm = DownloadManager::instance();
+    const QString prevDir = dm.defaultDirectory();
+    const bool prevOrganize = dm.organizeByCategory();
+
+    QTemporaryDir baseDir;
+    QTemporaryDir customDir;
+    QVERIFY(baseDir.isValid() && customDir.isValid());
+
+    dm.setDefaultDirectory(baseDir.path());
+    dm.setOrganizeByCategory(true);
+    QVERIFY(dm.organizeByCategory());
+
+    DownloadItem zipItem(QUrl(QStringLiteral("http://127.0.0.1:9/archive.zip")), dm.defaultDirectory());
+    const QString zipId = dm.addDownload(zipItem, false);
+    QCOMPARE(QDir::cleanPath(dm.findItem(zipId)->m_directory),
+             QDir::cleanPath(baseDir.path() + QStringLiteral("/Compressed")));
+    QVERIFY(QDir(dm.findItem(zipId)->m_directory).exists());
+
+    DownloadItem pkgItem(QUrl(QStringLiteral("http://127.0.0.1:9/setup.pkg")));
+    pkgItem.m_directory.clear();  // empty directory also resolves against defaultDirectory()
+    const QString pkgId = dm.addDownload(pkgItem, false);
+    QCOMPARE(QDir::cleanPath(dm.findItem(pkgId)->m_directory),
+             QDir::cleanPath(baseDir.path() + QStringLiteral("/Programs")));
+
+    DownloadItem vidItem(QUrl(QStringLiteral("http://127.0.0.1:9/watch")), dm.defaultDirectory());
+    vidItem.m_kind = DownloadKindVideo;
+    const QString vidId = dm.addDownload(vidItem, false);
+    QCOMPARE(QDir::cleanPath(dm.findItem(vidId)->m_directory),
+             QDir::cleanPath(baseDir.path() + QStringLiteral("/Video")));
+
+    DownloadItem audItem(QUrl(QStringLiteral("http://127.0.0.1:9/listen")), dm.defaultDirectory());
+    audItem.m_kind = DownloadKindAudio;
+    const QString audId = dm.addDownload(audItem, false);
+    QCOMPARE(QDir::cleanPath(dm.findItem(audId)->m_directory),
+             QDir::cleanPath(baseDir.path() + QStringLiteral("/Music")));
+
+    // Unknown extension stays in base directory
+    DownloadItem otherItem(QUrl(QStringLiteral("http://127.0.0.1:9/blob.unknownext")), dm.defaultDirectory());
+    const QString otherId = dm.addDownload(otherItem, false);
+    QCOMPARE(QDir::cleanPath(dm.findItem(otherId)->m_directory),
+             QDir::cleanPath(baseDir.path()));
+
+    // Explicit custom directory is respected and not rewritten
+    DownloadItem customItem(QUrl(QStringLiteral("http://127.0.0.1:9/custom.zip")), customDir.path());
+    const QString customId = dm.addDownload(customItem, false);
+    QCOMPARE(QDir::cleanPath(dm.findItem(customId)->m_directory),
+             QDir::cleanPath(customDir.path()));
+
+    // Disabled organizeByCategory leaves items in baseDir
+    dm.setOrganizeByCategory(false);
+    DownloadItem plainZip(QUrl(QStringLiteral("http://127.0.0.1:9/plain.zip")), dm.defaultDirectory());
+    const QString plainId = dm.addDownload(plainZip, false);
+    QCOMPARE(QDir::cleanPath(dm.findItem(plainId)->m_directory),
+             QDir::cleanPath(baseDir.path()));
+
+    dm.removeDownload(zipId, false);
+    dm.removeDownload(pkgId, false);
+    dm.removeDownload(vidId, false);
+    dm.removeDownload(audId, false);
+    dm.removeDownload(otherId, false);
+    dm.removeDownload(customId, false);
+    dm.removeDownload(plainId, false);
+
+    dm.setDefaultDirectory(prevDir);
+    dm.setOrganizeByCategory(prevOrganize);
+}
+
+void TestDownloadLifecycle::testSpeedLimitAndDockIconPersistence() {
+    DownloadManager &dm = DownloadManager::instance();
+    const qint64 prevSpeed = dm.speedLimitKbps();
+    const bool prevHideDock = dm.hideDockIcon();
+
+    QSignalSpy speedSpy(&dm, &DownloadManager::atSpeedLimitChanged);
+    dm.setSpeedLimitKbps(2048);
+    QCOMPARE(dm.speedLimitKbps(), static_cast<qint64>(2048));
+    QCOMPARE(dm.perDownloaderSpeedLimitBytesPerSec(), static_cast<qint64>(2048 * 1024));
+    QCOMPARE(speedSpy.count(), 1);
+
+    dm.setSpeedLimitKbps(-50);
+    QCOMPARE(dm.speedLimitKbps(), static_cast<qint64>(0));
+    QCOMPARE(dm.perDownloaderSpeedLimitBytesPerSec(), static_cast<qint64>(0));
+
+    QSignalSpy dockSpy(&dm, &DownloadManager::atHideDockIconChanged);
+    dm.setHideDockIcon(!prevHideDock);
+    QCOMPARE(dm.hideDockIcon(), !prevHideDock);
+    QCOMPARE(dockSpy.count(), 1);
+
+    // Reload from QSettings via initialize()
+    dm.setSpeedLimitKbps(1024);
+    dm.initialize();
+    QCOMPARE(dm.speedLimitKbps(), static_cast<qint64>(1024));
+    QCOMPARE(dm.hideDockIcon(), !prevHideDock);
+
+    dm.setSpeedLimitKbps(prevSpeed);
+    dm.setHideDockIcon(prevHideDock);
+}
+
+void TestDownloadLifecycle::testUpdateDownloadUrlPreservesPartialProgress() {
+    DownloadManager &dm = DownloadManager::instance();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    DownloadItem item(QUrl(QStringLiteral("https://expired.example.org/file.iso?sig=old")), dir.path());
+    item.m_kind = DownloadKindFile;
+    item.m_fileName = QStringLiteral("file.iso");
+    item.m_totalBytes = 4 * 1024 * 1024;
+    item.m_receivedBytes = 2 * 1024 * 1024;
+    item.m_supportsRanges = true;
+    item.m_etag = QStringLiteral("\"old-etag\"");
+    item.m_cookieHeader = QStringLiteral("session=expired");
+    item.m_headers[QStringLiteral("Referer")] = QStringLiteral("https://expired.example.org/dl");
+    item.m_segments.append(SegmentInfo(0, 0, 2 * 1024 * 1024 - 1, 1024 * 1024));
+    item.m_segments.append(SegmentInfo(1, 2 * 1024 * 1024, 4 * 1024 * 1024 - 1, 1024 * 1024));
+
+    const QString id = dm.addDownload(item, false);
+    DownloadItem *stored = dm.findItem(id);
+    QVERIFY(stored != NULL);
+    stored->m_state = DownloadStateError;
+    stored->m_errorMessage = QStringLiteral("HTTP 403");
+
+    // Reject invalid schemes or empty hosts
+    QVERIFY(!dm.updateDownloadUrl(id, QUrl(QStringLiteral("ftp://example.org/file.iso")), false));
+    QVERIFY(!dm.updateDownloadUrl(id, QUrl(QStringLiteral("not a url")), false));
+    QCOMPARE(dm.findItem(id)->m_url, QUrl(QStringLiteral("https://expired.example.org/file.iso?sig=old")));
+
+    // Update with a fresh HTTPS link (without starting immediately so mock downloader doesn't alter state)
+    const QUrl freshUrl(QStringLiteral("https://cdn2.example.org/file.iso?sig=fresh"));
+    QVERIFY(dm.updateDownloadUrl(id, freshUrl, false));
+
+    stored = dm.findItem(id);
+    QVERIFY(stored != NULL);
+    QCOMPARE(stored->m_url, freshUrl);
+    QCOMPARE(stored->m_originalUrl, freshUrl);
+    QCOMPARE(stored->m_state, DownloadStatePaused);
+    QCOMPARE(stored->m_totalBytes, static_cast<qint64>(4 * 1024 * 1024));
+    QCOMPARE(stored->m_receivedBytes, static_cast<qint64>(2 * 1024 * 1024));
+    QCOMPARE(stored->m_segments.size(), 2);
+    QVERIFY(stored->m_reprobeKeepSegments);
+    QVERIFY(stored->m_etag.isEmpty());
+    QVERIFY(stored->m_cookieHeader.isEmpty());
+    QVERIFY(!stored->m_headers.contains(QStringLiteral("Referer")));
+    QVERIFY(stored->m_errorMessage.isEmpty());
+
+    // Completed downloads cannot have their URL replaced
+    stored->m_state = DownloadStateCompleted;
+    QVERIFY(!dm.updateDownloadUrl(id, QUrl(QStringLiteral("https://cdn3.example.org/file.iso")), false));
+
+    dm.removeDownload(id, false);
 }
 
 #include "test_download_lifecycle.moc"

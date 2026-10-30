@@ -150,15 +150,21 @@ void TestJsonRoundtrip::testStateTransitions() {
 void TestJsonRoundtrip::testNewFieldsRoundtrip() {
     DownloadItem item(QUrl(QStringLiteral("https://example.org/get?id=1")));
     QVERIFY(!item.m_fileNameExplicit);  // URL-derived name: the server may still name it
+    QVERIFY(!item.m_reprobeKeepSegments);
+    item.m_reprobeKeepSegments = true;
     item.m_tempPaths << QStringLiteral("/tmp/x/a.f137.mp4") << QStringLiteral("/tmp/x/a.f140.m4a");
     const DownloadItem back = DownloadItem::fromJson(item.toJson());
     QVERIFY(!back.m_fileNameExplicit);
+    QVERIFY(back.m_reprobeKeepSegments);
     QCOMPARE(back.m_tempPaths, item.m_tempPaths);
 
-    // State files written before the flag existed keep their names
+    // State files written before the flag existed keep their names and default reprobeKeepSegments to false
     QJsonObject legacy = item.toJson();
     legacy.remove(QStringLiteral("fileNameExplicit"));
-    QVERIFY(DownloadItem::fromJson(legacy).m_fileNameExplicit);
+    legacy.remove(QStringLiteral("reprobeKeepSegments"));
+    const DownloadItem legacyItem = DownloadItem::fromJson(legacy);
+    QVERIFY(legacyItem.m_fileNameExplicit);
+    QVERIFY(!legacyItem.m_reprobeKeepSegments);
 }
 
 void TestJsonRoundtrip::testKindRoundtrip() {

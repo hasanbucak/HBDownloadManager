@@ -53,6 +53,9 @@ CHANGED_SHA256 = hashlib.sha256(CHANGED_PAYLOAD).hexdigest()
 SHRINK_SIZE = 4 * 1024 * 1024
 SHRINK_PAYLOAD = TEST_PAYLOAD[:SHRINK_SIZE]
 SHRINK_SHA256 = hashlib.sha256(SHRINK_PAYLOAD).hexdigest()
+# /half-size serves 8 MiB with full 206 Range support (for size-mismatch validation tests)
+HALF_SIZE = 8 * 1024 * 1024
+HALF_PAYLOAD = TEST_PAYLOAD[:HALF_SIZE]
 
 RANGE_RE = re.compile(r"^bytes=(\d+)-(\d*)$")
 
@@ -305,6 +308,9 @@ class DownloadTestRequestHandler(BaseHTTPRequestHandler):
         elif path == "/weak-etag":
             self.send_data(path, TEST_PAYLOAD, etag='W/"weak-v1"')
 
+        elif path == "/half-size":
+            self.send_data(path, HALF_PAYLOAD, etag='"half-v1"')
+
         elif path == "/shrinking":
             if self.headers.get("Range"):
                 # the probe: claims the full size (no range support); its body is never read
@@ -493,7 +499,14 @@ def run_self_test(host="127.0.0.1", port=0):
         reset_all()
         assert "paths" in json.loads(get("/stats").read())
 
+    def t_half_size():
+        with get("/half-size", {"Range": "bytes=0-0"}) as resp:
+            resp.read()
+            assert resp.status == 206
+            assert resp.headers.get("Content-Range") == f"bytes 0-0/{HALF_SIZE}"
+
     check("payload size (16 MiB)", t_payload)
+    check("half-size 206 range (8 MiB)", t_half_size)
     check("normal 206 range", t_normal_range)
     check("If-Range honoured with a strong ETag", t_if_range)
     check("weak ETag never matches If-Range, recorded in /stats", t_weak_etag)

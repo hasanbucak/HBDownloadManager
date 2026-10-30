@@ -62,6 +62,8 @@ struct MacEarlySandbox {
             }
             ::setenv("HOME", m_sandboxPath.c_str(), 1);
             ::setenv("CFFIXED_USER_HOME", m_sandboxPath.c_str(), 1);
+            // Force IniFormat in tests so QSettings never talks to macOS cfprefsd over XPC
+            QSettings::setDefaultFormat(QSettings::IniFormat);
         }
     }
 
@@ -125,9 +127,12 @@ inline bool enterSandbox(QString *why = NULL) {
     QDir().mkpath(root + QStringLiteral("/xdg-data"));
     QDir().mkpath(root + QStringLiteral("/xdg-cache"));
 
-    // 2. QSettings (native and ini, user and system scope) into the sandbox
+    // 2. QSettings (ini default + native/ini paths, user and system scope) into the sandbox.
+    // On macOS, NativeFormat uses out-of-process cfprefsd which ignores client HOME overrides on writes,
+    // so IniFormat guarantees 100% file-level isolation inside settingsRoot.
     const QString settingsRoot = root + QStringLiteral("/qsettings");
     QDir().mkpath(settingsRoot);
+    QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, settingsRoot);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsRoot);
     QSettings::setPath(QSettings::NativeFormat, QSettings::SystemScope, settingsRoot);
@@ -156,23 +161,18 @@ inline bool enterSandbox(QString *why = NULL) {
                   .arg(cfg, canonCfg, root);
         return false;
     }
-    QSettings probe(QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager-test-guard"));
-#ifdef Q_OS_MACOS
+    QSettings probe(QSettings::defaultFormat(), QSettings::UserScope,
+                    QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager-test-guard"));
     const QString probeDir = QFileInfo(probe.fileName()).absolutePath();
     QDir().mkpath(probeDir);
     const QString canonProbeDir = QDir(probeDir).canonicalPath();
-    if (canonProbeDir.isEmpty() || !canonProbeDir.startsWith(root) ||
+    const QString canonSettingsRoot = QDir(settingsRoot).canonicalPath();
+    if (canonProbeDir.isEmpty() || !canonProbeDir.startsWith(canonSettingsRoot) ||
         canonProbeDir == realMacPrefs || canonProbeDir.startsWith(realMacPrefs + QLatin1Char('/'))) {
         msg = QStringLiteral("QSettings file %1 is not inside the sandbox %2")
-                  .arg(probe.fileName(), root);
+                  .arg(probe.fileName(), canonSettingsRoot);
         return false;
     }
-#else
-    if (!probe.fileName().startsWith(settingsRoot)) {
-        msg = QStringLiteral("QSettings file %1 is not inside the sandbox").arg(probe.fileName());
-        return false;
-    }
-#endif
     return true;
 }
 
