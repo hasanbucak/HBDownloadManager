@@ -39,7 +39,7 @@ public:
     static const int s_maxRetries = 5;
     static const int s_maxConnectFailures = 5;
 
-    static bool writeFully(int fd, const char *data, qint64 size, off64_t offset, int *errOut = NULL);
+    static bool writeFully(int fd, const char *data, qint64 size, qint64 offset, int *errOut = NULL);
     static bool validateContentRangeHeader(const QString &header,
                                            qint64 expectedStart,
                                            qint64 segEnd,

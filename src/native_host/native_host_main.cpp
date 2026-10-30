@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QTextStream>
 #include <QRandomGenerator>
 #include <iostream>
@@ -32,12 +33,15 @@ static bool installNativeHostManifests(const QString &hostBinaryPath) {
 #ifdef Q_OS_MACOS
     QStringList candidateChrome;
     candidateChrome << home + "/Library/Application Support/Google/Chrome"
+                    << home + "/Library/Application Support/Google/Chrome Beta"
+                    << home + "/Library/Application Support/Google/Chrome Canary"
                     << home + "/Library/Application Support/Chromium"
                     << home + "/Library/Application Support/BraveSoftware/Brave-Browser"
                     << home + "/Library/Application Support/Microsoft Edge"
                     << home + "/Library/Application Support/com.operasoftware.Opera"
                     << home + "/Library/Application Support/com.operasoftware.OperaGX"
-                    << home + "/Library/Application Support/Vivaldi";
+                    << home + "/Library/Application Support/Vivaldi"
+                    << home + "/Library/Application Support/Arc/User Data";
     for (const QString &cDir : candidateChrome) {
         if (QDir(cDir).exists()) {
             chromeDirs << cDir + "/NativeMessagingHosts";
@@ -111,11 +115,34 @@ static bool installNativeHostManifests(const QString &hostBinaryPath) {
 }
 
 static bool launchMainApplication() {
-    QString appPath = QCoreApplication::applicationDirPath() + "/hb-download-manager";
+    const QString appDir = QCoreApplication::applicationDirPath();
+#ifdef Q_OS_MACOS
+    QStringList candidates;
+    candidates << appDir + "/hb-download-manager"
+               << appDir + "/hb-download-manager.app/Contents/MacOS/hb-download-manager"
+               << QDir::cleanPath(appDir + "/../MacOS/hb-download-manager")
+               << QDir::homePath() + "/Applications/HB Download Manager.app/Contents/MacOS/hb-download-manager"
+               << QDir::homePath() + "/Applications/hb-download-manager.app/Contents/MacOS/hb-download-manager"
+               << QStringLiteral("/Applications/HB Download Manager.app/Contents/MacOS/hb-download-manager")
+               << QStringLiteral("/Applications/hb-download-manager.app/Contents/MacOS/hb-download-manager");
+    for (int i = 0; i < candidates.size(); ++i) {
+        const QFileInfo fi(candidates.at(i));
+        if (fi.isFile() && fi.isExecutable()) {
+            return QProcess::startDetached(fi.absoluteFilePath(), QStringList());
+        }
+    }
+    const QString inPath = QStandardPaths::findExecutable(QStringLiteral("hb-download-manager"));
+    if (!inPath.isEmpty()) {
+        return QProcess::startDetached(inPath, QStringList());
+    }
+    return false;
+#else
+    QString appPath = appDir + "/hb-download-manager";
     if (!QFile::exists(appPath)) {
         appPath = "hb-download-manager";
     }
     return QProcess::startDetached(appPath, QStringList());
+#endif
 }
 
 static void sendNativeMessage(const QJsonObject &obj) {

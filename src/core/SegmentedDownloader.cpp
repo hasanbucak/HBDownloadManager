@@ -27,9 +27,22 @@ void SegmentedDownloader::setTimeoutsForTesting(qint64 stallMs, qint64 connectMs
     if (probeMs > 0) s_probeMs = probeMs;
 }
 
-bool SegmentedDownloader::writeFully(int fd, const char *data, qint64 size, off64_t offset, int *errOut) {
+static int syncFileData(int fd) {
+#ifdef Q_OS_MACOS
+    return ::fsync(fd);
+#else
+    return ::fdatasync(fd);
+#endif
+}
+
+bool SegmentedDownloader::writeFully(int fd, const char *data, qint64 size, qint64 offset, int *errOut) {
     while (size > 0) {
-        const ssize_t n = ::pwrite64(fd, data, static_cast<size_t>(size), offset);
+#ifdef Q_OS_LINUX
+        const ssize_t n = ::pwrite64(fd, data, static_cast<size_t>(size), static_cast<off64_t>(offset));
+#else
+        static_assert(sizeof(off_t) >= 8, "64-bit off_t is required for large downloads");
+        const ssize_t n = ::pwrite(fd, data, static_cast<size_t>(size), static_cast<off_t>(offset));
+#endif
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errOut) *errOut = errno;
@@ -137,9 +150,9 @@ SegmentedDownloader::~SegmentedDownloader() {
 }
 
 void SegmentedDownloader::syncToDisk() {
-    if (m_fileFd >= 0 && ::fdatasync(m_fileFd) != 0) {
+    if (m_fileFd >= 0 && syncFileData(m_fileFd) != 0) {
         // Keep the previous durable snapshot: the newest bytes are not known to be on disk
-        qWarning() << "fdatasync failed:" << errno;
+        qWarning() << "syncFileData failed:" << errno;
         return;
     }
     m_durableSegments = m_item.m_segments;
@@ -244,7 +257,11 @@ QNetworkRequest SegmentedDownloader::createRequest(const QUrl &url, const QStrin
     QNetworkRequest req(url);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setMaximumRedirectsAllowed(10);
+#ifdef Q_OS_MACOS
+    req.setRawHeader("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 HBDownloadManager/1.3");
+#else
     req.setRawHeader("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 HBDownloadManager/1.3");
+#endif
     req.setRawHeader("Accept-Encoding", "identity");
 
     if (m_item.m_cookies.isEmpty() && !m_item.m_cookieHeader.isEmpty()) {
@@ -599,6 +616,47 @@ bool SegmentedDownloader::openPartFile(bool preallocate) {
     }
 
     if (preallocate && m_item.m_totalBytes > 0) {
+#ifdef Q_OS_MACOS
+        if (::ftruncate(m_fileFd, 0) != 0) {
+            qWarning() << "ftruncate(0) before F_PREALLOCATE failed:" << errno;
+        }
+        fstore_t store;
+        ::memset(&store, 0, sizeof(store));
+        store.fst_flags = F_ALLOCATECONTIG;
+        store.fst_posmode = F_PEOFPOSMODE;
+        store.fst_offset = 0;
+        store.fst_length = static_cast<off_t>(m_item.m_totalBytes);
+        if (::fcntl(m_fileFd, F_PREALLOCATE, &store) == -1) {
+            store.fst_flags = F_ALLOCATEALL;
+            store.fst_bytesalloc = 0;
+            if (::fcntl(m_fileFd, F_PREALLOCATE, &store) == -1) {
+                const int err = errno;
+                if (err == ENOSPC || err == EFBIG) {
+                    if (::ftruncate(m_fileFd, 0) != 0) {
+                        qWarning() << "ftruncate after F_PREALLOCATE failure failed:" << errno;
+                    }
+                    ::close(m_fileFd);
+                    m_fileFd = -1;
+                    failDownload(err == ENOSPC ? tr("Yetersiz disk alanı")
+                                               : tr("Dosya çok büyük (dosya sistemi sınırı)"));
+                    return false;
+                }
+                qWarning() << "fcntl(F_PREALLOCATE) returned error:" << err;
+            }
+        }
+        if (::ftruncate(m_fileFd, static_cast<off_t>(m_item.m_totalBytes)) != 0) {
+            const int err = errno;
+            if (err == ENOSPC || err == EFBIG) {
+                (void)::ftruncate(m_fileFd, 0);
+                ::close(m_fileFd);
+                m_fileFd = -1;
+                failDownload(err == ENOSPC ? tr("Yetersiz disk alanı")
+                                           : tr("Dosya çok büyük (dosya sistemi sınırı)"));
+                return false;
+            }
+            qWarning() << "ftruncate after F_PREALLOCATE failed:" << err;
+        }
+#else
         if (::ftruncate(m_fileFd, m_item.m_totalBytes) != 0) {
             qWarning() << "ftruncate before fallocate failed:" << errno;
         }
@@ -617,6 +675,7 @@ bool SegmentedDownloader::openPartFile(bool preallocate) {
             }
             qWarning() << "posix_fallocate returned error:" << ret;
         }
+#endif
     }
 
     return true;
@@ -625,11 +684,11 @@ bool SegmentedDownloader::openPartFile(bool preallocate) {
 void SegmentedDownloader::closePartFile() {
     if (m_fileFd >= 0) {
         // Make the counters durable before the fd goes away
-        if (::fdatasync(m_fileFd) == 0) {
+        if (syncFileData(m_fileFd) == 0) {
             m_durableSegments = m_item.m_segments;
             m_durableReceived = m_item.m_receivedBytes;
         } else {
-            qWarning() << "fdatasync on close failed:" << errno;
+            qWarning() << "syncFileData on close failed:" << errno;
         }
         ::close(m_fileFd);
         m_fileFd = -1;
@@ -821,7 +880,7 @@ void SegmentedDownloader::onSegmentReadyRead() {
     if (remaining <= 0) return;
 
     qint64 toWrite = qMin(static_cast<qint64>(data.size()), remaining);
-    off64_t fileOffset = seg.m_start + seg.m_received;
+    qint64 fileOffset = seg.m_start + seg.m_received;
 
     int err = 0;
     if (!writeFully(m_fileFd, data.constData(), toWrite, fileOffset, &err)) {

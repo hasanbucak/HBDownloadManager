@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QProcessEnvironment>
 #include <QRandomGenerator>
 #include <QCoreApplication>
 #include <csignal>
@@ -13,6 +14,48 @@
 #include <unistd.h>
 
 namespace {
+QStringList extraExecutableDirs() {
+    QStringList dirs;
+    dirs << (QDir::homePath() + "/.local/bin");
+#ifdef Q_OS_MACOS
+    // Finder / LaunchServices and Chrome Native Host start apps with a minimal PATH
+    // (/usr/bin:/bin:/usr/sbin:/sbin) that omits Apple Silicon and Intel Homebrew prefixes.
+    dirs << QStringLiteral("/opt/homebrew/bin")
+         << QStringLiteral("/usr/local/bin");
+#else
+    dirs << QStringLiteral("/usr/local/bin");
+#endif
+    dirs << QStringLiteral("/usr/bin");
+    return dirs;
+}
+
+QProcessEnvironment processEnvironmentWithExtraPaths() {
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    QStringList parts = env.value(QStringLiteral("PATH")).split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    const QStringList extra = extraExecutableDirs();
+    for (int i = 0; i < extra.size(); ++i) {
+        if (!parts.contains(extra.at(i))) {
+            parts.append(extra.at(i));
+        }
+    }
+    env.insert(QStringLiteral("PATH"), parts.join(QLatin1Char(':')));
+    return env;
+}
+
+QString findToolExecutable(const QString &name) {
+    const QString customHome = QDir::homePath() + "/.local/bin/" + name;
+    const QFileInfo homeInfo(customHome);
+    if (homeInfo.isFile() && homeInfo.isExecutable()) {
+        return customHome;
+    }
+
+    const QString inPath = QStandardPaths::findExecutable(name);
+    if (!inPath.isEmpty()) {
+        return inPath;
+    }
+
+    return QStandardPaths::findExecutable(name, extraExecutableDirs());
+}
 // yt-dlp runs in its own process group so that SIGTERM also reaches its ffmpeg children
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 class GroupProcess : public QProcess {
@@ -63,39 +106,15 @@ VideoDownloader::~VideoDownloader() {
 }
 
 QString VideoDownloader::findYtDlp() {
-    QString customHome = QDir::homePath() + "/.local/bin/yt-dlp";
-    if (QFile::exists(customHome)) return customHome;
-
-    QString inPath = QStandardPaths::findExecutable("yt-dlp");
-    if (!inPath.isEmpty()) return inPath;
-
-    if (QFile::exists("/usr/local/bin/yt-dlp")) return "/usr/local/bin/yt-dlp";
-    if (QFile::exists("/usr/bin/yt-dlp")) return "/usr/bin/yt-dlp";
-
-    return QString();
+    return findToolExecutable(QStringLiteral("yt-dlp"));
 }
 
 QString VideoDownloader::findFfmpeg() {
-    QString customHome = QDir::homePath() + "/.local/bin/ffmpeg";
-    if (QFile::exists(customHome)) return customHome;
-
-    QString inPath = QStandardPaths::findExecutable("ffmpeg");
-    if (!inPath.isEmpty()) return inPath;
-
-    if (QFile::exists("/usr/local/bin/ffmpeg")) return "/usr/local/bin/ffmpeg";
-    if (QFile::exists("/usr/bin/ffmpeg")) return "/usr/bin/ffmpeg";
-
-    return QString();
+    return findToolExecutable(QStringLiteral("ffmpeg"));
 }
 
 QString VideoDownloader::findNode() {
-    QString inPath = QStandardPaths::findExecutable("node");
-    if (!inPath.isEmpty()) return inPath;
-
-    if (QFile::exists("/usr/bin/node")) return "/usr/bin/node";
-    if (QFile::exists("/usr/local/bin/node")) return "/usr/local/bin/node";
-
-    return QString();
+    return findToolExecutable(QStringLiteral("node"));
 }
 
 bool VideoDownloader::isAvailable() {
@@ -114,6 +133,7 @@ QString VideoDownloader::ytDlpVersion(bool allowBlocking) {
     }
 
     QProcess proc;
+    proc.setProcessEnvironment(processEnvironmentWithExtraPaths());
     proc.start(exe, QStringList() << "--version");
     if (proc.waitForFinished(2000)) {
         s_ytDlpVersion = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
@@ -133,6 +153,7 @@ void VideoDownloader::prefetchYtDlpVersion() {
 
     s_ytDlpVersionState = 1;
     QProcess *proc = new QProcess(QCoreApplication::instance());
+    proc->setProcessEnvironment(processEnvironmentWithExtraPaths());
     QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc,
                      [proc](int exitCode, QProcess::ExitStatus status) {
         if (status == QProcess::NormalExit && exitCode == 0) {
@@ -282,6 +303,7 @@ void VideoDownloader::start() {
 
     args << "--" << m_item.m_url.toString();
 
+    m_process->setProcessEnvironment(processEnvironmentWithExtraPaths());
     m_process->setProcessChannelMode(QProcess::MergedChannels);
     m_process->start(ytdlp, args);
 }

@@ -25,7 +25,33 @@
 #include <csignal>
 #include <cerrno>
 #include <cstring>
+#include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+
+#ifdef Q_OS_MACOS
+#include <QEvent>
+namespace {
+class MacDockReopenFilter : public QObject {
+public:
+    explicit MacDockReopenFilter(MainWindow *window, QObject *parent = NULL)
+        : QObject(parent), m_window(window) {}
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (watched == qApp && event->type() == QEvent::ApplicationActivate && m_window != NULL) {
+            if (!m_window->isVisible() && !QCoreApplication::instance()->property("hbdmQuitting").toBool()) {
+                m_window->showNormal();
+                m_window->activateWindow();
+                m_window->raise();
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+private:
+    MainWindow *m_window;
+};
+}
+#endif
 
 static int s_sigFd[2] = {-1, -1};
 static bool s_quitRequested = false;
@@ -42,7 +68,11 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
     app.setApplicationName("hb-download-manager");
+#ifdef Q_OS_MACOS
+    app.setApplicationDisplayName("HB Download Manager");
+#else
     app.setApplicationDisplayName("HB Download Manager (Linux)");
+#endif
     app.setApplicationVersion(QStringLiteral(HBDM_VERSION));
     app.setOrganizationName("HasanBucak");
     app.setOrganizationDomain("hasanbucak.com");
@@ -68,6 +98,9 @@ int main(int argc, char *argv[]) {
                 const QString &baseName = names.at(ni);
                 loaded = translator.load(":/i18n/" + baseName) ||
                          translator.load(baseName, QCoreApplication::applicationDirPath() + "/translations") ||
+#ifdef Q_OS_MACOS
+                         translator.load(baseName, QCoreApplication::applicationDirPath() + "/../Resources/translations") ||
+#endif
                          translator.load(baseName, "/usr/share/hb-download-manager/translations");
             }
             if (loaded) {
@@ -78,7 +111,16 @@ int main(int argc, char *argv[]) {
     }
 
     // D6: Self-pipe pattern for clean termination on SIGTERM, SIGHUP, SIGINT
-    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s_sigFd) == 0) {
+#ifdef SOCK_CLOEXEC
+    const int spRc = ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s_sigFd);
+#else
+    const int spRc = ::socketpair(AF_UNIX, SOCK_STREAM, 0, s_sigFd);
+    if (spRc == 0) {
+        ::fcntl(s_sigFd[0], F_SETFD, FD_CLOEXEC);
+        ::fcntl(s_sigFd[1], F_SETFD, FD_CLOEXEC);
+    }
+#endif
+    if (spRc == 0) {
         QSocketNotifier *sigNotifier = new QSocketNotifier(s_sigFd[1], QSocketNotifier::Read, &app);
         QObject::connect(sigNotifier, &QSocketNotifier::activated, &app, []() {
             char c;
@@ -111,7 +153,21 @@ int main(int argc, char *argv[]) {
         nameSuffix = "-" + QString::number(::getuid());
     }
     const QString lockPath = runtimeDir + "/hb-download-manager" + nameSuffix + ".lock";
-    const QString sockPath = runtimeDir + "/hb-download-manager" + nameSuffix + ".sock";
+    QString sockPath = runtimeDir + "/hb-download-manager" + nameSuffix + ".sock";
+    // macOS sockaddr_un::sun_path is 104 bytes (108 on Linux): keep the socket path under 96 bytes
+    if (sockPath.toUtf8().size() > 96) {
+        sockPath = runtimeDir + "/hbdm" + nameSuffix + ".sock";
+    }
+    if (sockPath.toUtf8().size() > 96) {
+        const QString shortDir = QStringLiteral("/tmp/hbdm-%1").arg(::getuid());
+        const QByteArray shortDirLocal = shortDir.toLocal8Bit();
+        (void)::mkdir(shortDirLocal.constData(), 0700);
+        struct stat st;
+        if (::lstat(shortDirLocal.constData(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::getuid()) {
+            (void)::chmod(shortDirLocal.constData(), 0700);
+            sockPath = shortDir + "/s.sock";
+        }
+    }
 
     QLockFile lockFile(lockPath);
     // 0 = never stale by age; a lock is only taken over when its owner process is gone.
@@ -261,6 +317,11 @@ int main(int argc, char *argv[]) {
     if (!startMinimized) {
         mainWindow.show();
     }
+
+#ifdef Q_OS_MACOS
+    MacDockReopenFilter dockFilter(&mainWindow, &app);
+    app.installEventFilter(&dockFilter);
+#endif
 
     return app.exec();
 }
