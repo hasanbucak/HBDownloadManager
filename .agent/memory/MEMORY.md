@@ -18,7 +18,7 @@ Son Güncelleme: 2026-10-30
   - Chrome sabit eklenti kimliği (`manifest.json` içindeki `key`): `fmlcahmlpfmfnnemigpbbbnmkikepjko`.
 - **Arayüz (`src/ui/`, `resources/`):**
   - `MainWindow`, `NewDownloadDialog`, `DownloadDetailDialog`, `SettingsDialog`, `TrayManager`, `Theme` (`resources/theme.qss` + gömülü IBM Plex Sans fontları), `DownloadDelegates`.
-  - Kaynak dil Türkçe, İngilizce çeviri `translations/hbdm_en.ts` (`:/i18n/` altına gömülü, 221/221 tamamlanmış çeviri).
+  - Kaynak dil Türkçe, İngilizce çeviri `translations/hbdm_en.ts` (`:/i18n/` altına gömülü, 244/244 tamamlanmış çeviri).
 
 ---
 
@@ -44,14 +44,29 @@ Apple Silicon (`arm64`, Qt 6.12.0, AppleClang 21.0.0, CMake 4.4.5, Node v26.13.0
    - macOS'ta pencere ve menü çubuğu ipucu başlığı `"HB Download Manager"` yapıldı.
    - `QuitRole`, `AboutRole`, `PreferencesRole` (`Cmd+,`) menü rolleri, `Qt::Key_Backspace` ile silme kısayolu, Dock ikonuna tıklayınca gizli pencereyi geri getiren `QEvent::ApplicationActivate` filtresi ve `hbdmQuitting` `closeEvent` koruması eklendi.
 4. **Derleme Sistemleri, APFS ve Test İzolasyonu (`CMakeLists.txt`, `*.pro`, `run_tests.sh`, `tests/test_guard.h`):**
-   - **Kritik macOS TestGuard Bulgusu:** macOS'ta CoreFoundation ev dizinini `QApplication` başlangıcında (`initTestCase()` öncesinde) önbelleğe alır ve `NativeFormat` `QSettings` (`CFPreferences`) `QSettings::setPath()` çağrısını yoksayar. `tests/test_guard.h` içine `main()` öncesi çalışan `MacEarlySandbox` eklenerek `HOME` ve `CFFIXED_USER_HOME` geçici dizine yönlendirildi; hem `QStandardPaths` hem `.plist` dosyaları gerçek kullanıcı dizininden %100 izole edildi. Ayrıca Foundation `stringByStandardizingPath`'in `/private` önekini kırpmasına karşı `TestGuard::sandboxPath()` uyumlu hale getirildi.
+   - **Kritik macOS TestGuard Bulgusu:** macOS'ta CoreFoundation ev dizinini `QApplication` başlangıcında (`initTestCase()` öncesinde) önbelleğe alır ve süreç dışı `cfprefsd` servisi XPC üzerinden yapılan `NativeFormat` yazmalarında istemci `HOME` değişkenini yoksayar. Bu nedenle uygulama içindeki `QSettings` çağrıları `QSettings(QSettings::defaultFormat(), QSettings::UserScope, ...)` formuna geçirildi (üretimde `NativeFormat` `.plist`, testlerde `TestGuard` içindeki `QSettings::setDefaultFormat(QSettings::IniFormat)` ile süreç içi `.ini`), ayrıca `main()` öncesi çalışan `MacEarlySandbox` ile `HOME` ve `CFFIXED_USER_HOME` geçici dizine yönlendirildi; hem `QStandardPaths` hem ayar dosyaları gerçek kullanıcı dizininden %100 izole edildi. Foundation `stringByStandardizingPath`'in `/private` önekini kırpmasına karşı `TestGuard::sandboxPath()` uyumlu hale getirildi.
    - **Kritik APFS Büyük/Küçük Harf Bulgusu:** Büyük/küçük harf duyarsız APFS üzerinde depo kökündeki `VERSION` dosyası, C++ standart kütüphanesinin `#include <version>` başlığıyla çakışıyordu; `hb-download-manager.pro` ve `hbdm-native-host.pro` içine `macx { CONFIG += no_include_pwd; CONFIG -= depend_includepath; ... }` eklendi.
    - `CMakeLists.txt` içinde macOS `.framework` üst dizin RPATH çözümlemesi, `BUNDLE DESTINATION .` ve `if(UNIX AND NOT APPLE)` kurulum korumaları eklendi.
-   - `run_tests.sh` macOS `/bin/bash` 3.2 ile tam uyumlu hale getirildi (`declare -A` kaldırıldı, `md5 -q` ve `sysctl -n hw.ncpu` eklendi, `~/Library/Preferences` güvenlik kontrolü eklendi).
+   - `run_tests.sh` macOS `/bin/bash` 3.2 ile tam uyumlu hale getirildi (`declare -A` kaldırıldı, `md5 -q` ve `sysctl -n hw.ncpu` eklendi, `~/Library/Preferences` ve `~/Library/LaunchAgents` güvenlik kontrolleri eklendi).
 
 ---
 
-## 4. Hızlı Derleme ve Test Komutları (macOS)
+## 4. IDM Esinlenmeli Ek Özellikler ve Arka Plan Modu (`mac-development` dalı)
+1. **Arka Planda Başlatma, Oturum Açılışında Otomatik Başlatma ve macOS Menü Çubuğu Modu (`src/main.cpp`, `src/utils/AutoStart.*`, `src/utils/MacPlatform.*`, `src/native_host/native_host_main.cpp`, `extension/background.js`):**
+   - `--background` (ve `--minimized` / `--tray`) argümanıyla uygulama ana pencere açılmadan doğrudan arka planda (HTTP köprüsü `48213`, pano izleyici ve menü çubuğu ikonu aktif) başlar; çalışırken gelen ikinci `--background` çağrısı pencereyi öne fırlatmaz.
+   - Tarayıcı eklentisi indirme yakalayıp uygulamayı otomatik uyandırdığında (`ensureApp`) `launchApp(true)` -> `--background` ile sessizce başlatır; eklenti popup'ındaki açık başlatma düğmesi ise pencereyi normal açar.
+   - `AutoStart`: macOS'ta `~/Library/LaunchAgents/com.hasanbucak.hbdownloadmanager.plist`, Linux'ta `$XDG_CONFIG_HOME/autostart/hb-download-manager.desktop` dosyasını `--background` argümanıyla oluşturur/kaldırır (`SettingsDialog` üzerinden tek tık).
+   - `MacPlatform`: macOS'ta pencere kapatıldığında / arka planda başladığında `NSApplicationActivationPolicyAccessory` ile Dock sekmesini gizler (`hideDockIcon` macOS'ta varsayılan `true`), pencere tekrar gösterildiğinde `NSApplicationActivationPolicyRegular` ile geri getirir.
+2. **Kategoriye Göre Otomatik Alt Klasör (`organizeByCategory`):**
+   - `DownloadItem::categorySubfolderName` ve `DownloadManager::resolveTargetDirectory` ile varsayılan dizin altında `Video`, `Music`, `Programs` (`.dmg` ve `.pkg` dahil), `Documents`, `Compressed`, `Images` alt klasörlerine otomatik yönlendirme (`NewDownloadDialog` canlı önizleme + tarayıcı `/download` entegrasyonu).
+3. **Küresel Hız Sınırlayıcı (`speedLimitKbps`):**
+   - `SegmentedDownloader` içinde `QNetworkReply::setReadBufferSize` TCP geri-basıncı + 100 ms token-bucket zamanlayıcısı (`m_throttleTimer`, stall dedektörü korumalı ve EOF tampon boşaltmalı) ve `VideoDownloader` içinde `yt-dlp --limit-rate` entegrasyonu; aktif indirmeler arasında dinamik paylaştırma; durum çubuğunda hızlı seçim menüsü (`Sınırsız`, `10/5/2/1 MB/s`, `512 KB/s`, `Özel...`).
+4. **Süresi Dolan İndirme Adresini Güncelleme (`updateDownloadUrl` / `m_reprobeKeepSegments`):**
+   - Sağ tık menüsünden (`İndirme Adresini Güncelle...`) ve yerel köprüden (`POST /action` `"refreshUrl"`) süresi dolan imzalı/CDN bağlantılarını mevcut `.part` dosyasını ve segment ilerlemesini silmeden yeniler; devam etmeden önce yeni URL üzerinde `Range` (206) ve birebir dosya boyutu doğrulaması yapar (uyuşmazlıkta `.part` korunarak temiz hata verilir).
+
+---
+
+## 5. Hızlı Derleme ve Test Komutları (macOS)
 ```bash
 # CMake ile derleme ve 13/13 CTest doğrulaması
 cmake -S . -B build
