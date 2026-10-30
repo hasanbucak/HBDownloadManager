@@ -177,6 +177,10 @@
         <translation>Could not start</translation>
     </message>
     <message>
+        <source>HB Download Manager</source>
+        <translation>HB Download Manager</translation>
+    </message>
+    <message>
         <location line="+12"/>
         <source>HB Download Manager (Linux)</source>
         <translation>HB Download Manager (Linux)</translation>
@@ -190,6 +194,10 @@
         <location line="+2"/>
         <source>&amp;Yeni İndirme...</source>
         <translation>&amp;New Download...</translation>
+    </message>
+    <message>
+        <source>&amp;Ayarlar...</source>
+        <translation>&amp;Settings...</translation>
     </message>
     <message>
         <location line="+4"/>
@@ -1048,6 +1056,10 @@ The browser extension may also need to be set to use the same port.</translation
 </context>
 <context>
     <name>TrayManager</name>
+    <message>
+        <source>HB Download Manager</source>
+        <translation>HB Download Manager</translation>
+    </message>
     <message>
         <location filename="../src/ui/TrayManager.cpp" line="+26"/>
         <source>HB Download Manager (Linux)</source>

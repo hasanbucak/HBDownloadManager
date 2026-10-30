@@ -153,7 +153,11 @@ void MainWindow::setServerStatus(bool listening, quint16 port, const QString &er
 }
 
 void MainWindow::setupUi() {
+#ifdef Q_OS_MACOS
+    setWindowTitle(tr("HB Download Manager"));
+#else
     setWindowTitle(tr("HB Download Manager (Linux)"));
+#endif
     // Smallest size at which the compact layout still shows name, size, progress and status
     setMinimumSize(800, 500);
     resize(1280, 740);
@@ -200,13 +204,25 @@ void MainWindow::setupMenuBar() {
     QAction *actNewMenu = fileMenu->addAction(tr("&Yeni İndirme..."));
     actNewMenu->setShortcut(QKeySequence::New);
     connect(actNewMenu, SIGNAL(triggered()), this, SLOT(onNewDownloadClicked()));
+#ifdef Q_OS_MACOS
+    QAction *actPrefs = fileMenu->addAction(tr("&Ayarlar..."));
+    actPrefs->setShortcut(QKeySequence::Preferences);
+    actPrefs->setMenuRole(QAction::PreferencesRole);
+    connect(actPrefs, SIGNAL(triggered()), this, SLOT(onSettingsClicked()));
+#endif
     fileMenu->addSeparator();
     m_actQuit = fileMenu->addAction(tr("&Çıkış"));
     m_actQuit->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Q));
+#ifdef Q_OS_MACOS
+    m_actQuit->setMenuRole(QAction::QuitRole);
+#endif
     connect(m_actQuit, SIGNAL(triggered()), this, SLOT(onQuitTriggered()));
 
     QMenu *helpMenu = menuBar()->addMenu(tr("&Yardım"));
     QAction *actAbout = helpMenu->addAction(tr("&Hakkında"));
+#ifdef Q_OS_MACOS
+    actAbout->setMenuRole(QAction::AboutRole);
+#endif
     connect(actAbout, SIGNAL(triggered()), this, SLOT(onAboutTriggered()));
 }
 
@@ -481,12 +497,17 @@ void MainWindow::setupTable() {
     m_downloadTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_downloadTable->setContextMenuPolicy(Qt::CustomContextMenu);
 
-    // Delete removes, Enter opens; the view ignores both so they would only reach the splitter
+    // Delete removes (plus Backspace on macOS keyboards), Enter opens; the view ignores both
+#ifdef Q_OS_MACOS
+    const int keys[] = { Qt::Key_Delete, Qt::Key_Backspace, Qt::Key_Return, Qt::Key_Enter };
+#else
     const int keys[] = { Qt::Key_Delete, Qt::Key_Return, Qt::Key_Enter };
-    for (int i = 0; i < 3; ++i) {
+#endif
+    const int keyCount = static_cast<int>(sizeof(keys) / sizeof(keys[0]));
+    for (int i = 0; i < keyCount; ++i) {
         QShortcut *sc = new QShortcut(QKeySequence(keys[i]), m_downloadTable);
         sc->setContext(Qt::WidgetShortcut);
-        if (keys[i] == Qt::Key_Delete) {
+        if (keys[i] == Qt::Key_Delete || keys[i] == Qt::Key_Backspace) {
             connect(sc, SIGNAL(activated()), this, SLOT(onRemoveClicked()));
         } else {
             connect(sc, SIGNAL(activated()), this, SLOT(onEnterPressed()));
@@ -882,7 +903,22 @@ void MainWindow::onSettingsClicked() {
 }
 
 void MainWindow::onInstallHostBridgeClicked() {
-    QString hostExe = QApplication::applicationDirPath() + "/hbdm-native-host";
+    const QString appDir = QApplication::applicationDirPath();
+    QString hostExe = appDir + "/hbdm-native-host";
+#ifdef Q_OS_MACOS
+    if (!QFile::exists(hostExe)) {
+        const QStringList bundleCandidates = {
+            QDir::cleanPath(appDir + "/../Helpers/hbdm-native-host"),
+            QDir::cleanPath(appDir + "/../../../hbdm-native-host")
+        };
+        for (int i = 0; i < bundleCandidates.size(); ++i) {
+            if (QFile::exists(bundleCandidates.at(i))) {
+                hostExe = bundleCandidates.at(i);
+                break;
+            }
+        }
+    }
+#endif
     if (QFile::exists(hostExe)) {
         const int rc = QProcess::execute(hostExe, QStringList() << "--install");
         if (rc == 0) {
@@ -1101,6 +1137,10 @@ void MainWindow::onQuitTriggered() {
 
 void MainWindow::closeEvent(QCloseEvent *event) {
     saveWindowState();
+    if (QCoreApplication::instance()->property("hbdmQuitting").toBool()) {
+        event->accept();
+        return;
+    }
     if (qApp->isSavingSession()) {
         DownloadManager::instance().pauseAll();
         event->accept();

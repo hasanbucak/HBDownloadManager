@@ -23,7 +23,11 @@ TrayManager::TrayManager(MainWindow *mainWindow, QObject *parent)
         icon = QApplication::style()->standardIcon(QStyle::SP_ArrowDown);
     }
     m_trayIcon->setIcon(icon);
+#ifdef Q_OS_MACOS
+    m_trayIcon->setToolTip(tr("HB Download Manager"));
+#else
     m_trayIcon->setToolTip(tr("HB Download Manager (Linux)"));
+#endif
 
     setupMenu();
 
