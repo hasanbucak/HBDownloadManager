@@ -17,6 +17,7 @@ public:
     void cancel();
     // Sends SIGTERM to the yt-dlp process group without waiting (pause()/cancel() then wait)
     void requestStop();
+    void setSpeedLimit(qint64 bytesPerSec) { m_speedLimitBytes = (bytesPerSec > 0 ? bytesPerSec : 0); }
 
     static QString findYtDlp();
     static QString findFfmpeg();
@@ -59,4 +60,5 @@ private:
     QStringList m_recentOutputLines;
     QString m_fileMarker;
     bool m_stopRequested;
+    qint64 m_speedLimitBytes;
 };

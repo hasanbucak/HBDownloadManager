@@ -72,6 +72,8 @@ public:
     QStringList m_tempPaths;
     // Set at shutdown for items that were running or queued: they are queued again at start-up
     bool m_resumeOnStart;
+    // Set when the user refreshes an expired URL on a partial download: re-probe before resuming
+    bool m_reprobeKeepSegments;
 
     // Çalışma zamanı (non-persistent) alanlar
     double m_speed;
@@ -94,6 +96,7 @@ public:
 
     FileCategory category() const;
     static QString categoryName(FileCategory cat);
+    static QString categorySubfolderName(FileCategory cat);
     static FileCategory detectCategory(const QString &fileName);
 
     QJsonObject toJson() const;

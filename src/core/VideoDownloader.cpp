@@ -90,7 +90,8 @@ VideoDownloader::VideoDownloader(const DownloadItem &item, QObject *parent)
       m_videoTotalBytes(0),
       m_audioTotalBytes(0),
       m_isAudioPhase(false),
-      m_stopRequested(false) {
+      m_stopRequested(false),
+      m_speedLimitBytes(0) {
     connect(m_process, SIGNAL(readyReadStandardOutput()), this, SLOT(onProcessReadyRead()));
     connect(m_process, SIGNAL(readyReadStandardError()), this, SLOT(onProcessReadyRead()));
     connect(m_process, SIGNAL(finished(int, QProcess::ExitStatus)),
@@ -271,6 +272,10 @@ void VideoDownloader::start() {
     }
 
     args << "-o" << outputTemplate;
+
+    if (m_speedLimitBytes > 0) {
+        args << "--limit-rate" << QString::number(m_speedLimitBytes);
+    }
 
     QString ffmpegPath = findFfmpeg();
     if (!ffmpegPath.isEmpty()) {

@@ -118,6 +118,10 @@ SegmentedDownloader::SegmentedDownloader(const DownloadItem &item, QObject *pare
       m_stopped(false),
       m_finished(false),
       m_speedTimer(new QTimer(this)),
+      m_throttleTimer(new QTimer(this)),
+      m_speedLimitBytesPerSec(0),
+      m_throttleBudgetBytes(0),
+      m_lastThrottleRefillMs(0),
       m_bytesInInterval(0),
       m_lastReportTime(0),
       m_generation(0),
@@ -126,7 +130,9 @@ SegmentedDownloader::SegmentedDownloader(const DownloadItem &item, QObject *pare
       m_durableSegments(item.m_segments),
       m_durableReceived(item.m_receivedBytes) {
     m_elapsedTimer.start();
+    m_throttleTimer->setInterval(100);
     connect(m_speedTimer, SIGNAL(timeout()), this, SLOT(onSpeedTimerTimeout()));
+    connect(m_throttleTimer, SIGNAL(timeout()), this, SLOT(onThrottleTimerTimeout()));
 
     if (!m_item.m_cookies.isEmpty()) {
         BridgeCookieJar *jar = new BridgeCookieJar(m_nam);
@@ -173,12 +179,78 @@ void SegmentedDownloader::resetDurable() {
     m_durableReceived = m_item.m_receivedBytes;
 }
 
+void SegmentedDownloader::setSpeedLimit(qint64 bytesPerSec) {
+    m_speedLimitBytesPerSec = qMax<qint64>(0, bytesPerSec);
+    if (m_speedLimitBytesPerSec > 0) {
+        m_lastThrottleRefillMs = m_elapsedTimer.elapsed();
+        m_throttleBudgetBytes = qMax<qint64>(4096, m_speedLimitBytesPerSec / 10);
+        applyReadBufferLimits();
+        if (!m_stopped && !m_finished && !m_throttleTimer->isActive()) {
+            m_throttleTimer->start(100);
+        }
+    } else {
+        m_throttleTimer->stop();
+        applyReadBufferLimits();
+        if (!m_stopped && !m_finished) {
+            onThrottleTimerTimeout();
+        }
+    }
+}
+
+void SegmentedDownloader::applyReadBufferLimits() {
+    if (m_speedLimitBytesPerSec <= 0) {
+        QList<QNetworkReply*> replies = m_segmentReplies.keys();
+        for (int i = 0; i < replies.size(); ++i) {
+            if (replies.at(i) != NULL) {
+                replies.at(i)->setReadBufferSize(0);
+            }
+        }
+        if (m_singleReply != NULL) {
+            m_singleReply->setReadBufferSize(0);
+        }
+        return;
+    }
+
+    const int activeStreams = qMax(1, m_segmentReplies.size() + (m_singleReply != NULL ? 1 : 0));
+    const qint64 perReplyBuf = qBound(static_cast<qint64>(16 * 1024),
+                                      m_speedLimitBytesPerSec / (2 * activeStreams),
+                                      static_cast<qint64>(256 * 1024));
+    QList<QNetworkReply*> replies = m_segmentReplies.keys();
+    for (int i = 0; i < replies.size(); ++i) {
+        if (replies.at(i) != NULL) {
+            replies.at(i)->setReadBufferSize(perReplyBuf);
+        }
+    }
+    if (m_singleReply != NULL) {
+        m_singleReply->setReadBufferSize(perReplyBuf);
+    }
+}
+
+void SegmentedDownloader::refillThrottleBudget() {
+    if (m_speedLimitBytesPerSec <= 0) {
+        return;
+    }
+    const qint64 now = m_elapsedTimer.elapsed();
+    const qint64 dt = qMax<qint64>(0, now - m_lastThrottleRefillMs);
+    m_lastThrottleRefillMs = now;
+    const qint64 add = (m_speedLimitBytesPerSec * dt) / 1000;
+    const qint64 maxBurst = qMax<qint64>(8192, m_speedLimitBytesPerSec / 4);
+    m_throttleBudgetBytes = qMin(maxBurst, m_throttleBudgetBytes + add);
+}
+
 void SegmentedDownloader::start() {
     m_stopped = false;
     m_finished = false;
     m_elapsedTimer.start();
     m_lastReportTime = 0;
+    m_lastThrottleRefillMs = 0;
     m_speedTimer->start(500);
+    if (m_speedLimitBytesPerSec > 0) {
+        m_throttleBudgetBytes = qMax<qint64>(4096, m_speedLimitBytesPerSec / 10);
+        m_throttleTimer->start(100);
+    } else {
+        m_throttleTimer->stop();
+    }
 
     bool canResume = (m_item.m_totalBytes > 0)
                      && (m_item.m_supportsRanges)
@@ -186,7 +258,11 @@ void SegmentedDownloader::start() {
                      && QFile::exists(m_item.partFilePath())
                      && (QFileInfo(m_item.partFilePath()).size() == m_item.m_totalBytes);
 
-    if (canResume) {
+    if (canResume && m_item.m_reprobeKeepSegments) {
+        m_keepSegmentsOnProbe = true;
+        m_item.m_state = DownloadStateConnecting;
+        probe();
+    } else if (canResume) {
         if (!openPartFile(false)) {
             if (!m_finished) {
                 failDownload(tr("Parça dosyası açılamadı"));
@@ -196,6 +272,7 @@ void SegmentedDownloader::start() {
         m_item.m_state = DownloadStateDownloading;
         startMultiSegment();
     } else {
+        m_item.m_reprobeKeepSegments = false;
         m_item.m_state = DownloadStateConnecting;
         probe();
     }
@@ -239,6 +316,7 @@ void SegmentedDownloader::pause() {
     m_stopped = true;
     m_generation++;
     m_speedTimer->stop();
+    m_throttleTimer->stop();
 
     abortAllReplies();
     closePartFile();
@@ -524,14 +602,26 @@ void SegmentedDownloader::handleProbeReply(QNetworkReply *reply) {
         return;
     }
 
-    // Re-probe after switching to the original URL: keep the existing progress when the
-    // remote file is evidently the same one
+    // Re-probe after switching to the original URL or refreshing an expired URL: keep the
+    // existing progress when the remote file is evidently the same one
     const bool keepSegments = m_keepSegmentsOnProbe;
     m_keepSegmentsOnProbe = false;
+    if (keepSegments && m_item.m_reprobeKeepSegments) {
+        if (!ranges) {
+            failDownload(tr("Yeni bağlantı aralık (Range) isteklerini desteklemiyor; mevcut ilerleme korundu"));
+            return;
+        }
+        if (total <= 0 || total != m_item.m_totalBytes) {
+            failDownload(tr("Yeni bağlantıdaki dosya boyutu (%1) mevcut indirmeyle (%2) uyuşmuyor; mevcut ilerleme korundu")
+                             .arg(total).arg(m_item.m_totalBytes));
+            return;
+        }
+    }
     if (keepSegments && ranges && total > 0 && total == m_item.m_totalBytes
         && !m_item.m_segments.isEmpty()
         && (m_item.m_etag.isEmpty() || probeEtag.isEmpty() || probeEtag == m_item.m_etag)
         && QFileInfo(m_item.partFilePath()).size() == total) {
+        m_item.m_reprobeKeepSegments = false;
         if (!probeEtag.isEmpty()) {
             m_item.m_etag = probeEtag;
         }
@@ -741,6 +831,7 @@ void SegmentedDownloader::launchSegment(int index) {
     qint64 now = m_elapsedTimer.elapsed();
     m_replyLaunchTime[reply] = now;
     m_replyLastActivity[reply] = now;
+    applyReadBufferLimits();
 
     connect(reply, SIGNAL(metaDataChanged()), this, SLOT(onSegmentMetaDataChanged()));
     connect(reply, SIGNAL(readyRead()), this, SLOT(onSegmentReadyRead()));
@@ -856,6 +947,10 @@ bool SegmentedDownloader::validateSegmentReply(QNetworkReply *reply, const Segme
 
 void SegmentedDownloader::onSegmentReadyRead() {
     QNetworkReply *reply = qobject_cast<QNetworkReply*>(sender());
+    processSegmentData(reply, false);
+}
+
+void SegmentedDownloader::processSegmentData(QNetworkReply *reply, bool drainAll) {
     if (reply == NULL || !m_segmentReplies.contains(reply)) return;
     if (m_fileFd < 0) return;
 
@@ -873,11 +968,25 @@ void SegmentedDownloader::onSegmentReadyRead() {
         m_validatedReplies.insert(reply);
     }
 
-    QByteArray data = reply->readAll();
-    if (data.isEmpty()) return;
-
     qint64 remaining = seg.length() - seg.m_received;
-    if (remaining <= 0) return;
+    if (remaining <= 0) {
+        reply->setReadBufferSize(0);
+        return;
+    }
+
+    QByteArray data;
+    if (m_speedLimitBytesPerSec <= 0 || drainAll) {
+        data = reply->readAll();
+    } else {
+        refillThrottleBudget();
+        if (m_throttleBudgetBytes <= 0) {
+            return;
+        }
+        const qint64 maxToRead = qMin(remaining, m_throttleBudgetBytes);
+        data = reply->read(maxToRead);
+        m_throttleBudgetBytes = qMax<qint64>(0, m_throttleBudgetBytes - data.size());
+    }
+    if (data.isEmpty()) return;
 
     qint64 toWrite = qMin(static_cast<qint64>(data.size()), remaining);
     qint64 fileOffset = seg.m_start + seg.m_received;
@@ -892,6 +1001,10 @@ void SegmentedDownloader::onSegmentReadyRead() {
     m_item.m_receivedBytes += toWrite;
     m_bytesInInterval += toWrite;
 
+    if (seg.isDone()) {
+        reply->setReadBufferSize(0);
+    }
+
     // Segment made progress: reset retry counters
     m_segmentRetries[segIndex] = 0;
     m_connectFailures[segIndex] = 0;
@@ -904,6 +1017,13 @@ void SegmentedDownloader::onSegmentFinished() {
     if (!m_segmentReplies.contains(reply)) {
         reply->deleteLater();
         return;
+    }
+
+    if (!m_stopped && !m_finished && reply->bytesAvailable() > 0) {
+        processSegmentData(reply, true);
+        if (!m_segmentReplies.contains(reply)) {
+            return;
+        }
     }
 
     int segIndex = m_segmentReplies.take(reply);
@@ -1006,6 +1126,7 @@ void SegmentedDownloader::startSingleStream() {
     qint64 now = m_elapsedTimer.elapsed();
     m_singleLaunchTime = now;
     m_singleLastActivity = now;
+    applyReadBufferLimits();
 
     connect(m_singleReply, SIGNAL(metaDataChanged()), this, SLOT(onSingleMetaDataChanged()));
     connect(m_singleReply, SIGNAL(readyRead()), this, SLOT(onSingleReadyRead()));
@@ -1018,6 +1139,10 @@ void SegmentedDownloader::onSingleMetaDataChanged() {
 }
 
 void SegmentedDownloader::onSingleReadyRead() {
+    processSingleData(false);
+}
+
+void SegmentedDownloader::processSingleData(bool drainAll) {
     if (m_singleReply == NULL || m_fileFd < 0) return;
 
     m_singleWithHeaders = true;
@@ -1077,7 +1202,17 @@ void SegmentedDownloader::onSingleReadyRead() {
         }
     }
 
-    QByteArray data = m_singleReply->readAll();
+    QByteArray data;
+    if (m_speedLimitBytesPerSec <= 0 || drainAll) {
+        data = m_singleReply->readAll();
+    } else {
+        refillThrottleBudget();
+        if (m_throttleBudgetBytes <= 0) {
+            return;
+        }
+        data = m_singleReply->read(m_throttleBudgetBytes);
+        m_throttleBudgetBytes = qMax<qint64>(0, m_throttleBudgetBytes - data.size());
+    }
     if (data.isEmpty()) return;
 
     int err = 0;
@@ -1089,10 +1224,17 @@ void SegmentedDownloader::onSingleReadyRead() {
     m_item.m_receivedBytes += data.size();
     m_bytesInInterval += data.size();
     m_singleRetries = 0;
+    if (m_item.m_totalBytes > 0 && m_item.m_receivedBytes >= m_item.m_totalBytes) {
+        m_singleReply->setReadBufferSize(0);
+    }
 }
 
 void SegmentedDownloader::onSingleFinished() {
     if (m_singleReply == NULL) return;
+    if (!m_stopped && !m_finished && m_singleReply->bytesAvailable() > 0) {
+        processSingleData(true);
+        if (m_singleReply == NULL) return;
+    }
     QNetworkReply *reply = m_singleReply;
     m_singleReply = NULL;
     reply->deleteLater();
@@ -1171,6 +1313,7 @@ void SegmentedDownloader::finishDownload() {
     m_finished = true;
     m_generation++;
     m_speedTimer->stop();
+    m_throttleTimer->stop();
     abortAllReplies();
     closePartFile();
 
@@ -1222,6 +1365,7 @@ void SegmentedDownloader::failDownload(const QString &error) {
     m_finished = true;
     m_generation++;
     m_speedTimer->stop();
+    m_throttleTimer->stop();
 
     abortAllReplies();
     closePartFile();
@@ -1255,6 +1399,9 @@ void SegmentedDownloader::onSpeedTimerTimeout() {
     for (int i = 0; i < replies.size(); ++i) {
         QNetworkReply *reply = replies.at(i);
         if (reply == NULL || !m_segmentReplies.contains(reply)) continue;
+        if (m_speedLimitBytesPerSec > 0 && reply->bytesAvailable() > 0) {
+            m_replyLastActivity[reply] = now;
+        }
         if (m_repliesWithHeaders.contains(reply)) {
             if (now - m_replyLastActivity.value(reply, now) > s_stallMs) {
                 qWarning() << "Segment reply stalled, aborting to trigger retry";
@@ -1269,6 +1416,9 @@ void SegmentedDownloader::onSpeedTimerTimeout() {
     }
 
     if (m_singleReply != NULL) {
+        if (m_speedLimitBytesPerSec > 0 && m_singleReply->bytesAvailable() > 0) {
+            m_singleLastActivity = now;
+        }
         if (m_singleWithHeaders) {
             if (now - m_singleLastActivity > s_stallMs) {
                 qWarning() << "Single stream reply stalled, aborting to trigger retry";
@@ -1287,6 +1437,30 @@ void SegmentedDownloader::onSpeedTimerTimeout() {
             qWarning() << "Probe reply stalled, aborting to trigger retry";
             m_probeReply->abort();
         }
+    }
+}
+
+void SegmentedDownloader::onThrottleTimerTimeout() {
+    if (m_stopped || m_finished) return;
+    const bool drainAll = (m_speedLimitBytesPerSec <= 0);
+    if (!drainAll) {
+        refillThrottleBudget();
+    }
+
+    QList<QNetworkReply*> replies = m_segmentReplies.keys();
+    for (int i = 0; i < replies.size(); ++i) {
+        if (!drainAll && m_throttleBudgetBytes <= 0) {
+            break;
+        }
+        QNetworkReply *reply = replies.at(i);
+        if (reply != NULL && m_segmentReplies.contains(reply) && reply->bytesAvailable() > 0) {
+            processSegmentData(reply, drainAll);
+        }
+    }
+
+    if (m_singleReply != NULL && m_singleReply->bytesAvailable() > 0
+        && (drainAll || m_throttleBudgetBytes > 0)) {
+        processSingleData(drainAll);
     }
 }
 

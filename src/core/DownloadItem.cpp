@@ -20,6 +20,7 @@ DownloadItem::DownloadItem()
       m_etag(),
       m_fileNameExplicit(false),
       m_resumeOnStart(false),
+      m_reprobeKeepSegments(false),
       m_speed(0.0),
       m_videoPercent(0.0),
       m_lastReceived(0),
@@ -43,6 +44,7 @@ DownloadItem::DownloadItem(const QUrl &url, const QString &dir)
       m_etag(),
       m_fileNameExplicit(false),
       m_resumeOnStart(false),
+      m_reprobeKeepSegments(false),
       m_speed(0.0),
       m_videoPercent(0.0),
       m_lastReceived(0),
@@ -176,7 +178,7 @@ FileCategory DownloadItem::detectCategory(const QString &fileName) {
     if (videoExts.contains(ext)) return FileCategoryVideo;
 
     QStringList appExts;
-    appExts << "deb" << "rpm" << "appimage" << "run" << "sh" << "exe" << "msi" << "apk" << "bin";
+    appExts << "deb" << "rpm" << "appimage" << "run" << "sh" << "exe" << "msi" << "apk" << "bin" << "dmg" << "pkg";
     if (appExts.contains(ext)) return FileCategoryPrograms;
 
     QStringList docExts;
@@ -184,7 +186,7 @@ FileCategory DownloadItem::detectCategory(const QString &fileName) {
     if (docExts.contains(ext)) return FileCategoryDocument;
 
     QStringList compExts;
-    compExts << "zip" << "rar" << "7z" << "tar" << "gz" << "bz2" << "xz" << "tgz" << "iso" << "dmg";
+    compExts << "zip" << "rar" << "7z" << "tar" << "gz" << "bz2" << "xz" << "tgz" << "iso";
     if (compExts.contains(ext)) return FileCategoryCompressed;
 
     return FileCategoryOther;
@@ -200,6 +202,21 @@ QString DownloadItem::categoryName(FileCategory cat) {
     case FileCategoryDocument: return QObject::tr("Belgeler");
     case FileCategoryCompressed: return QObject::tr("Sıkıştırılmış");
     case FileCategoryOther: return QObject::tr("Diğer");
+    }
+    return QString();
+}
+
+QString DownloadItem::categorySubfolderName(FileCategory cat) {
+    switch (cat) {
+    case FileCategoryImage: return QStringLiteral("Images");
+    case FileCategoryMusic: return QStringLiteral("Music");
+    case FileCategoryVideo: return QStringLiteral("Video");
+    case FileCategoryPrograms: return QStringLiteral("Programs");
+    case FileCategoryDocument: return QStringLiteral("Documents");
+    case FileCategoryCompressed: return QStringLiteral("Compressed");
+    case FileCategoryAll:
+    case FileCategoryOther:
+        break;
     }
     return QString();
 }
@@ -246,6 +263,9 @@ QJsonObject DownloadItem::toJson() const {
     if (m_resumeOnStart) {
         obj["resumeOnStart"] = true;
     }
+    if (m_reprobeKeepSegments) {
+        obj["reprobeKeepSegments"] = true;
+    }
     obj["cookieHeader"] = m_cookieHeader;
     obj["cookies"] = m_cookies;
 
@@ -290,6 +310,7 @@ DownloadItem DownloadItem::fromJson(const QJsonObject &obj) {
 
     // Items without the key predate the flag: keep their name as it is
     item.m_fileNameExplicit = obj["fileNameExplicit"].toBool(true);
+    item.m_reprobeKeepSegments = obj["reprobeKeepSegments"].toBool(false);
     const QJsonArray tempArray = obj["tempPaths"].toArray();
     for (int i = 0; i < tempArray.size(); ++i) {
         const QString p = tempArray.at(i).toString();

@@ -35,6 +35,10 @@ public:
     void pause();
     void cancel();
 
+    // 0 = unlimited; > 0 caps transfer speed in bytes/sec via TCP read-buffer backpressure
+    void setSpeedLimit(qint64 bytesPerSec);
+    qint64 speedLimit() const { return m_speedLimitBytesPerSec; }
+
     static const int s_maxParallelReplies = 6;
     static const int s_maxRetries = 5;
     static const int s_maxConnectFailures = 5;
@@ -71,8 +75,13 @@ private slots:
     void onSingleReadyRead();
     void onSingleFinished();
     void onSpeedTimerTimeout();
+    void onThrottleTimerTimeout();
 
 private:
+    void applyReadBufferLimits();
+    void refillThrottleBudget();
+    void processSegmentData(QNetworkReply *reply, bool drainAll);
+    void processSingleData(bool drainAll);
     void probe();
     void handleProbeReply(QNetworkReply *reply);
     void startMultiSegment();
@@ -125,6 +134,10 @@ private:
     bool m_finished;
 
     QTimer *m_speedTimer;
+    QTimer *m_throttleTimer;
+    qint64 m_speedLimitBytesPerSec;
+    qint64 m_throttleBudgetBytes;
+    qint64 m_lastThrottleRefillMs;
     qint64 m_bytesInInterval;
     QElapsedTimer m_elapsedTimer;
     qint64 m_lastReportTime;

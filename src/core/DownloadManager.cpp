@@ -25,6 +25,7 @@ void copyEngineState(DownloadItem &dst, const DownloadItem &src) {
     dst.m_totalBytes = src.m_totalBytes;
     dst.m_supportsRanges = src.m_supportsRanges;
     dst.m_etag = src.m_etag;
+    dst.m_reprobeKeepSegments = src.m_reprobeKeepSegments;
     if (src.m_url.isValid() && !src.m_url.isEmpty()) {
         dst.m_url = src.m_url;
     }
@@ -46,11 +47,18 @@ DownloadManager::DownloadManager(QObject *parent)
       m_isShuttingDown(false),
       m_maxConcurrent(3),
       m_defaultSegments(8),
+      m_speedLimitKbps(0),
       m_serverPort(48213),
-      m_clipboardMonitoring(true) {
+      m_clipboardMonitoring(true),
+      m_organizeByCategory(false),
+#ifdef Q_OS_MACOS
+      m_hideDockIcon(true) {
+#else
+      m_hideDockIcon(false) {
+#endif
     m_defaultDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     m_captureExtensions << "zip" << "rar" << "7z" << "tar" << "gz" << "bz2" << "xz" << "tgz"
-                        << "deb" << "rpm" << "appimage" << "iso" << "dmg" << "exe" << "msi"
+                        << "deb" << "rpm" << "appimage" << "iso" << "dmg" << "pkg" << "exe" << "msi"
                         << "apk" << "bin" << "mp4" << "mkv" << "avi" << "mov" << "webm"
                         << "mp3" << "wav" << "flac" << "aac" << "m4a" << "pdf" << "doc" << "docx";
 
@@ -73,12 +81,16 @@ DownloadManager::~DownloadManager() {
 }
 
 void DownloadManager::initialize() {
-    QSettings settings("HasanBucak", "hb-download-manager");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
     m_defaultDir = settings.value("defaultDirectory", m_defaultDir).toString();
+    m_organizeByCategory = settings.value("organizeByCategory", m_organizeByCategory).toBool();
     m_defaultSegments = qBound(1, settings.value("defaultSegments", m_defaultSegments).toInt(), 16);
     m_maxConcurrent = qMax(1, settings.value("maxConcurrentDownloads", m_maxConcurrent).toInt());
+    m_speedLimitKbps = qMax<qint64>(0, settings.value("speedLimitKbps", m_speedLimitKbps).toLongLong());
     m_serverPort = static_cast<quint16>(settings.value("serverPort", m_serverPort).toUInt());
     m_clipboardMonitoring = settings.value("clipboardMonitoring", m_clipboardMonitoring).toBool();
+    m_hideDockIcon = settings.value("ui/hideDockIcon", m_hideDockIcon).toBool();
+    applySpeedLimitToActive();
     processQueue();
 }
 
@@ -123,15 +135,22 @@ QString DownloadManager::addDownload(const DownloadItem &item, bool startImmedia
     }
 
     DownloadItem copy = item;
-    if (copy.m_directory.isEmpty()) {
-        copy.m_directory = m_defaultDir;
-    }
     if (copy.m_kind == DownloadKindUnspecified) {
         if (MediaHosts::isStreamingSite(copy.m_url.host())) {
             copy.m_kind = DownloadKindVideo;
         } else {
             copy.m_kind = DownloadKindFile;
         }
+    }
+    if (copy.m_directory.isEmpty()) {
+        copy.m_directory = m_defaultDir;
+    }
+    if (m_organizeByCategory
+        && (copy.m_directory.isEmpty() || QDir::cleanPath(copy.m_directory) == QDir::cleanPath(m_defaultDir))) {
+        copy.m_directory = resolveTargetDirectory(m_defaultDir, copy.m_kind, copy.m_fileName);
+    }
+    if (!copy.m_directory.isEmpty()) {
+        QDir().mkpath(copy.m_directory);
     }
     if (copy.m_requestedSegments <= 0) {
         copy.m_requestedSegments = m_defaultSegments;
@@ -204,6 +223,7 @@ void DownloadManager::pauseDownload(const QString &id) {
         m_saveTimer->stop();
     }
 
+    applySpeedLimitToActive();
     processQueue();
 }
 
@@ -320,7 +340,52 @@ void DownloadManager::cancelDownload(const QString &id) {
     if (activeCount() == 0 && m_saveTimer && m_saveTimer->isActive()) {
         m_saveTimer->stop();
     }
+    applySpeedLimitToActive();
     processQueue();
+}
+
+bool DownloadManager::updateDownloadUrl(const QString &id, const QUrl &newUrl, bool resumeImmediately) {
+    if (!newUrl.isValid()
+        || (newUrl.scheme() != QLatin1String("http") && newUrl.scheme() != QLatin1String("https"))
+        || newUrl.host().isEmpty()) {
+        return false;
+    }
+    DownloadItem *item = findItem(id);
+    if (item == NULL || item->m_state == DownloadStateCompleted) {
+        return false;
+    }
+
+    stopDownloader(id);
+    item = findItem(id);
+    if (item == NULL) {
+        return false;
+    }
+
+    item->m_url = newUrl;
+    item->m_originalUrl = newUrl;
+    item->m_cookies = QJsonArray();
+    item->m_cookieHeader.clear();
+    item->m_headers.remove(QStringLiteral("Referer"));
+    item->m_etag.clear();
+    item->m_errorMessage.clear();
+    item->m_speed = 0.0;
+    item->m_reprobeKeepSegments = (item->m_kind == DownloadKindFile
+                                   && item->m_receivedBytes > 0
+                                   && !item->m_segments.isEmpty());
+
+    if (resumeImmediately) {
+        item->m_state = DownloadStateQueued;
+        emit atItemUpdated(*item);
+        saveState();
+        applySpeedLimitToActive();
+        processQueue();
+    } else {
+        item->m_state = DownloadStatePaused;
+        emit atItemUpdated(*item);
+        saveState();
+        applySpeedLimitToActive();
+    }
+    return true;
 }
 
 void DownloadManager::removeDownload(const QString &id, bool deleteFile) {
@@ -385,6 +450,7 @@ void DownloadManager::removeDownload(const QString &id, bool deleteFile) {
         m_saveTimer->stop();
     }
 
+    applySpeedLimitToActive();
     processQueue();
 }
 
@@ -416,11 +482,14 @@ void DownloadManager::startItem(DownloadItem *item) {
         connect(downloader, SIGNAL(atFinished(bool,QString,QString)),
                 this, SLOT(onVideoFinished(bool,QString,QString)));
 
+        applySpeedLimitToActive();
         downloader->start();
     } else {
         SegmentedDownloader *downloader = new SegmentedDownloader(*item, this);
         m_activeSegmented[id] = downloader;
-        item->m_state = (item->m_segments.isEmpty() ? DownloadStateConnecting : DownloadStateDownloading);
+        item->m_state = (item->m_segments.isEmpty() || item->m_reprobeKeepSegments
+                             ? DownloadStateConnecting
+                             : DownloadStateDownloading);
         emit atItemUpdated(*item);
 
         connect(downloader, SIGNAL(atProbed(ProbeResult)),
@@ -430,6 +499,7 @@ void DownloadManager::startItem(DownloadItem *item) {
         connect(downloader, SIGNAL(atFinished(bool,QString)),
                 this, SLOT(onSegmentedFinished(bool,QString)));
 
+        applySpeedLimitToActive();
         downloader->start();
     }
 
@@ -446,6 +516,7 @@ void DownloadManager::onSegmentedProbed(const ProbeResult &res) {
         it->m_totalBytes = res.m_totalBytes;
         it->m_supportsRanges = res.m_supportsRanges;
         it->m_etag = res.m_etag;
+        it->m_reprobeKeepSegments = false;
         if (!res.m_suggestedFileName.isEmpty()) {
             it->m_fileName = res.m_suggestedFileName;
         }
@@ -497,6 +568,7 @@ void DownloadManager::onSegmentedFinished(bool success, const QString &errMsg) {
     }
 
     saveState();
+    applySpeedLimitToActive();
     processQueue();
 }
 
@@ -672,6 +744,7 @@ void DownloadManager::onVideoFinished(bool success, const QString &finalPath, co
     }
 
     saveState();
+    applySpeedLimitToActive();
     processQueue();
 }
 
@@ -807,21 +880,92 @@ void DownloadManager::cleanupOrphanParts() {
 QString DownloadManager::defaultDirectory() const { return m_defaultDir; }
 void DownloadManager::setDefaultDirectory(const QString &dir) {
     m_defaultDir = dir;
-    QSettings settings("HasanBucak", "hb-download-manager");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
     settings.setValue("defaultDirectory", dir);
+}
+
+bool DownloadManager::organizeByCategory() const { return m_organizeByCategory; }
+void DownloadManager::setOrganizeByCategory(bool enabled) {
+    m_organizeByCategory = enabled;
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
+    settings.setValue("organizeByCategory", m_organizeByCategory);
+}
+
+QString DownloadManager::resolveTargetDirectory(const QString &baseDir, DownloadKind kind, const QString &fileName) const {
+    const QString root = baseDir.trimmed().isEmpty() ? m_defaultDir : baseDir.trimmed();
+    if (!m_organizeByCategory || root.isEmpty()) {
+        return root;
+    }
+    FileCategory cat = FileCategoryOther;
+    if (kind == DownloadKindVideo) {
+        cat = FileCategoryVideo;
+    } else if (kind == DownloadKindAudio) {
+        cat = FileCategoryMusic;
+    } else {
+        cat = DownloadItem::detectCategory(fileName);
+    }
+    const QString sub = DownloadItem::categorySubfolderName(cat);
+    if (sub.isEmpty()) {
+        return root;
+    }
+    const QString cleanRoot = QDir::cleanPath(root);
+    if (QFileInfo(cleanRoot).fileName().compare(sub, Qt::CaseInsensitive) == 0) {
+        return cleanRoot;
+    }
+    return QDir(cleanRoot).filePath(sub);
+}
+
+qint64 DownloadManager::speedLimitKbps() const { return m_speedLimitKbps; }
+void DownloadManager::setSpeedLimitKbps(qint64 kbps) {
+    m_speedLimitKbps = qMax<qint64>(0, kbps);
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
+    settings.setValue("speedLimitKbps", m_speedLimitKbps);
+    applySpeedLimitToActive();
+    emit atSpeedLimitChanged(m_speedLimitKbps);
+}
+
+qint64 DownloadManager::perDownloaderSpeedLimitBytesPerSec() const {
+    if (m_speedLimitKbps <= 0) {
+        return 0;
+    }
+    const qint64 totalBytes = m_speedLimitKbps * 1024LL;
+    const int running = qMax(1, m_activeSegmented.size() + m_activeVideo.size());
+    return qMax<qint64>(16 * 1024, totalBytes / running);
+}
+
+void DownloadManager::applySpeedLimitToActive() {
+    const qint64 perDl = perDownloaderSpeedLimitBytesPerSec();
+    for (QMap<QString, SegmentedDownloader*>::iterator it = m_activeSegmented.begin(); it != m_activeSegmented.end(); ++it) {
+        if (it.value() != NULL) {
+            it.value()->setSpeedLimit(perDl);
+        }
+    }
+    for (QMap<QString, VideoDownloader*>::iterator it = m_activeVideo.begin(); it != m_activeVideo.end(); ++it) {
+        if (it.value() != NULL) {
+            it.value()->setSpeedLimit(perDl);
+        }
+    }
+}
+
+bool DownloadManager::hideDockIcon() const { return m_hideDockIcon; }
+void DownloadManager::setHideDockIcon(bool hide) {
+    m_hideDockIcon = hide;
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
+    settings.setValue("ui/hideDockIcon", m_hideDockIcon);
+    emit atHideDockIconChanged(m_hideDockIcon);
 }
 
 int DownloadManager::defaultSegments() const { return m_defaultSegments; }
 void DownloadManager::setDefaultSegments(int count) {
     m_defaultSegments = qBound(1, count, 16);
-    QSettings settings("HasanBucak", "hb-download-manager");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
     settings.setValue("defaultSegments", m_defaultSegments);
 }
 
 int DownloadManager::maxConcurrentDownloads() const { return m_maxConcurrent; }
 void DownloadManager::setMaxConcurrentDownloads(int count) {
     m_maxConcurrent = qMax(1, count);
-    QSettings settings("HasanBucak", "hb-download-manager");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
     settings.setValue("maxConcurrentDownloads", m_maxConcurrent);
     processQueue();  // a higher limit starts waiting items right away
 }
@@ -829,14 +973,14 @@ void DownloadManager::setMaxConcurrentDownloads(int count) {
 quint16 DownloadManager::serverPort() const { return m_serverPort; }
 void DownloadManager::setServerPort(quint16 port) {
     m_serverPort = port;
-    QSettings settings("HasanBucak", "hb-download-manager");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
     settings.setValue("serverPort", port);
 }
 
 bool DownloadManager::clipboardMonitoringEnabled() const { return m_clipboardMonitoring; }
 void DownloadManager::setClipboardMonitoringEnabled(bool enabled) {
     m_clipboardMonitoring = enabled;
-    QSettings settings("HasanBucak", "hb-download-manager");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
     settings.setValue("clipboardMonitoring", enabled);
 }
 

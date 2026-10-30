@@ -527,6 +527,15 @@ void LocalServer::handleRequest(QTcpSocket *socket, const HttpRequest &req) {
             DownloadManager::instance().cancelDownload(id);
         } else if (action == "remove") {
             DownloadManager::instance().removeDownload(id, false);
+        } else if (action == "refreshUrl") {
+            const QUrl newUrl(obj["url"].toString().trimmed());
+            if (!DownloadManager::instance().updateDownloadUrl(id, newUrl, true)) {
+                QJsonObject errObj;
+                errObj["ok"] = false;
+                errObj["error"] = "invalid url or state";
+                sendResponse(socket, 400, errObj, origin);
+                return;
+            }
         } else {
             QJsonObject errObj;
             errObj["ok"] = false;
