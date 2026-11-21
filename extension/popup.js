@@ -28,13 +28,25 @@ function fmtSize(n) {
 
 let tab = null;
 let currentPort = 48213;
+let currentTabHost = '';
 
 async function currentTab() {
   const tabs = await api.tabs.query({ active: true, currentWindow: true });
   return tabs && tabs[0];
 }
 
+function parseTabHost(tObj) {
+  try {
+    if (!tObj?.url || !/^https?:/i.test(tObj.url)) return '';
+    return new URL(tObj.url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 async function refresh() {
+  tab = tab || (await currentTab());
+  currentTabHost = parseTabHost(tab);
   const st = await send({ type: 'status' });
   const online = !!(st && st.online);
   $('dot').classList.toggle('on', online);
@@ -49,15 +61,27 @@ async function refresh() {
   if (st && st.settings) {
     $('intercept').checked = !!st.settings.intercept;
     $('sniff').checked = !!st.settings.sniff;
+    const showOv = st.settings.showOverlay !== false;
+    $('showOverlay').checked = showOv;
     $('autoLaunch').checked = st.settings.autoLaunch !== false;
     currentPort = st.settings.port;
     $('port').value = st.settings.port;
     $('minSize').value = st.settings.minSizeMB || 0;
+
+    if (currentTabHost && showOv) {
+      const disabled = Array.isArray(st.settings.disabledHosts) ? st.settings.disabledHosts : [];
+      $('siteOverlay').checked = !disabled.includes(currentTabHost);
+      $('siteOverlayText').textContent = t('popupSiteOverlay', [currentTabHost.replace(/^www\./i, '')]);
+      $('siteOverlayRow').classList.remove('hidden');
+    } else {
+      $('siteOverlayRow').classList.add('hidden');
+    }
   }
 }
 
 async function loadMedia() {
   tab = await currentTab();
+  currentTabHost = parseTabHost(tab);
   const list = (tab && (await send({ type: 'getMedia', tabId: tab.id }))) || [];
   const ul = $('media');
   ul.innerHTML = '';
@@ -74,10 +98,20 @@ async function loadMedia() {
     const btn = document.createElement('button'); btn.className = 'small'; btn.textContent = t('popupDownload');
     btn.onclick = async () => {
       btn.disabled = true; btn.textContent = '…';
-      const k = m.kind === 'hls' || m.kind === 'dash' ? 'video' : 'file';
-      const r = await send({ type: 'download', url: m.url, filename: k === 'file' ? m.name : '', referer: tab.url, kind: k });
+      const chosenQuality = $('videoQuality')?.value || 'best';
+      const r = await send({
+        type: 'smartVideoDownload',
+        tabId: tab.id,
+        pageUrl: tab.url || '',
+        directUrl: m.url,
+        pageTitle: tab.title || m.name || '',
+        referer: tab.url || m.url,
+        quality: chosenQuality,
+        estimatedBytes: m.size || 0,
+      });
       btn.textContent = r && r.ok ? (r.duplicate ? t('msgDuplicate') : t('popupSent')) : t('popupError');
-      if (!(r && r.ok)) btn.title = errText(r);
+      if (!(r && r.ok)) { btn.title = errText(r); btn.disabled = false; }
+      loadDownloads();
     };
     li.append(info, btn);
     ul.appendChild(li);
@@ -155,10 +189,18 @@ $('pageVideo').onclick = async () => {
   tab = tab || (await currentTab());
   if (!tab?.url) return;
   const quality = $('videoQuality')?.value || 'best';
-  const kind = quality === 'audio' ? 'audio' : 'video';
   $('pageVideo').textContent = t('popupSending');
-  const r = await send({ type: 'download', url: tab.url, referer: tab.url, kind: kind, quality: quality });
-  $('pageVideo').textContent = r && r.ok ? (r.duplicate ? t('msgDuplicate') : t('popupStarted')) : t('popupFailed');
+  const r = await send({
+    type: 'smartVideoDownload',
+    tabId: tab.id,
+    pageUrl: tab.url,
+    pageTitle: tab.title || '',
+    referer: tab.url,
+    quality,
+  });
+  $('pageVideo').textContent = r && r.ok
+    ? (r.savedBlob ? t('popupSavedBlob') : (r.duplicate ? t('msgDuplicate') : t('popupStarted')))
+    : t('popupFailed');
   $('pageVideo').title = r && r.ok ? '' : errText(r);
   loadDownloads();
   setTimeout(() => ($('pageVideo').textContent = t('popupPageVideo')), 2500);
@@ -190,6 +232,15 @@ $('launch').onclick = async () => {
 };
 $('intercept').onchange = (e) => send({ type: 'setSettings', settings: { intercept: e.target.checked } });
 $('sniff').onchange = (e) => send({ type: 'setSettings', settings: { sniff: e.target.checked } });
+$('showOverlay').onchange = async (e) => {
+  await send({ type: 'setSettings', settings: { showOverlay: e.target.checked } });
+  refresh();
+};
+$('siteOverlay').onchange = async (e) => {
+  if (!currentTabHost) return;
+  await send({ type: 'overlayVisibility', host: currentTabHost, disable: !e.target.checked });
+  refresh();
+};
 $('autoLaunch').onchange = (e) => send({ type: 'setSettings', settings: { autoLaunch: e.target.checked } });
 $('port').onchange = (e) => {
   const v = parseInt(e.target.value, 10);

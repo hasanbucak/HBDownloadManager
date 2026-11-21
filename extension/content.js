@@ -11,11 +11,29 @@
   const errText = (r) => (r && r.message) || t('errNoAnswer');
   const DL_EXT = /\.(zip|rar|7z|tar|gz|tgz|bz2|xz|dmg|pkg|iso|exe|msi|apk|deb|rpm|pdf|epub|mobi|doc|docx|xls|xlsx|ppt|pptx|mp4|mkv|avi|mov|webm|mp3|flac|wav|m4a|aac|ogg|jar|bin|img|csv|psd|ai|ttf|otf|woff2?)(\?|#|$)/i;
 
-  let state = { online: false, clickIntercept: false, settings: { intercept: true } };
+  let state = { online: false, clickIntercept: false, settings: { intercept: true, showOverlay: true, disabledHosts: [] } };
   const IS_FIREFOX = typeof browser !== 'undefined' && String(browser.runtime.getURL('')).startsWith('moz-extension:');
+  const dismissedVideos = new WeakMap(); // video -> key when dismissed via X button
+  const blobMetaMap = new Map();         // blobUrl -> { isBlob, isMSE, size, type }
+
+  function isOverlayEnabledForPage() {
+    if (state.settings && state.settings.showOverlay === false) return false;
+    const host = location.hostname.toLowerCase();
+    const disabled = state.settings && Array.isArray(state.settings.disabledHosts) ? state.settings.disabledHosts : [];
+    return !disabled.includes(host);
+  }
+
+  function removeAllOverlays() {
+    queryAllDeep(document, '.hbdm-video-overlay-host').forEach((el) => el.remove());
+    document.querySelectorAll('.hbdm-x-action-btn').forEach((el) => el.remove());
+  }
 
   function refresh() {
-    const apply = (r) => { if (r) state = r; };
+    const apply = (r) => {
+      if (!r) return;
+      state = r;
+      if (!isOverlayEnabledForPage()) removeAllOverlays();
+    };
     try {
       if (IS_FIREFOX) {
         browser.runtime.sendMessage({ type: 'status' }).then(apply, () => {});
@@ -26,6 +44,19 @@
   }
   refresh();
   setInterval(refresh, 30000);
+
+  if (api.storage?.onChanged) {
+    api.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.settings && changes.settings.newValue) {
+        state.settings = { ...state.settings, ...changes.settings.newValue };
+        if (!isOverlayEnabledForPage()) {
+          removeAllOverlays();
+        } else {
+          scanVideos();
+        }
+      }
+    });
+  }
 
   function send(msg) {
     return new Promise((resolve) => {
@@ -69,27 +100,171 @@
     });
   }, true);
 
-  // ---------- 2. Media Sniffing Scanner ----------
+  // ---------- 2. Media Sniffing Scanner & Deep Shadow DOM / MAIN-World Bridge ----------
   const reported = new Set();
+  const STREAM_RES_EXT = /\.(m3u8|mpd|mp4|m4v|webm|mkv|mov|mp3|m4a|aac|ogg|opus|wav|flac)(\?|#|$)/i;
+  const EMBED_PLAYER_HOST = /(^|\.)(vimeo\.com|youtube\.com|youtube-nocookie\.com|youtu\.be|dailymotion\.com|mediadelivery\.net|cloudflarestream\.com|wistia\.net|jwplatform\.com|kaltura\.com|panopto\.com)$/i;
+
+  function queryAllDeep(root, selector, depth = 0) {
+    const out = [];
+    if (!root || !root.querySelectorAll || depth > 4) return out;
+    try {
+      root.querySelectorAll(selector).forEach((el) => out.push(el));
+      root.querySelectorAll('*').forEach((el) => {
+        if (el.shadowRoot) {
+          queryAllDeep(el.shadowRoot, selector, depth + 1).forEach((sub) => out.push(sub));
+        }
+      });
+    } catch {}
+    return out;
+  }
+
+  function reportPageMediaItems(items) {
+    if (!items || !items.length) return;
+    try { api.runtime.sendMessage({ type: 'pageMedia', items }); } catch {}
+  }
+
+  window.addEventListener('HBDM_BLOB_META', (e) => {
+    const d = e && e.detail;
+    if (!d || !d.blobUrl) return;
+    if (blobMetaMap.size > 40 && !blobMetaMap.has(d.blobUrl)) {
+      const oldest = blobMetaMap.keys().next().value;
+      if (oldest) blobMetaMap.delete(oldest);
+    }
+    blobMetaMap.set(d.blobUrl, d);
+  });
+
+  window.addEventListener('HBDM_STREAM_DETECTED', (e) => {
+    const d = e && e.detail;
+    if (!d || !d.url || !/^https?:/i.test(d.url)) return;
+    reportPageMediaItems([{
+      url: d.url,
+      type: d.type || '',
+      size: d.size || 0,
+      kind: d.kind || '',
+      method: d.method || 'GET',
+      isMaster: !!d.isMaster,
+      heights: Array.isArray(d.heights) ? d.heights : [],
+      name: document.title ? document.title.slice(0, 100) : '',
+    }]);
+  });
+
+  // Replay any streams/blobs captured at document_start before content.js mounted
+  try { window.dispatchEvent(new CustomEvent('HBDM_SYNC_MEDIA_HOOK')); } catch {}
+
   function scanMedia() {
     const items = [];
-    document.querySelectorAll('video, audio, source').forEach((el) => {
-      // Reklam videolarını atla
+    const pageTitle = document.title ? document.title.slice(0, 100) : '';
+    queryAllDeep(document, 'video, audio, source').forEach((el) => {
       if (el.closest && el.closest('.video-ads, .ytp-ad-player-overlay, [class*="ad-container"]')) return;
       const src = el.currentSrc || el.src || el.getAttribute('src');
       if (!src || !/^https?:/i.test(src) || reported.has(src)) return;
       reported.add(src);
-      items.push({ url: src, type: el.getAttribute('type') || '', name: document.title ? document.title.slice(0, 80) : '' });
+      items.push({ url: src, type: el.getAttribute('type') || '', name: pageTitle });
     });
-    if (items.length) {
-      try { api.runtime.sendMessage({ type: 'pageMedia', items }); } catch {}
-    }
+
+    try {
+      const perfEntries = performance.getEntriesByType ? performance.getEntriesByType('resource') : [];
+      for (const p of perfEntries) {
+        const u = p && p.name;
+        if (!u || !/^https?:/i.test(u) || reported.has(u)) continue;
+        const ct = String(p.contentType || '').toLowerCase();
+        const isMediaInit = p.initiatorType === 'video' || p.initiatorType === 'audio';
+        const isMediaCt = /^(video|audio)\/(?!mp2t|iso\.segment)|mpegurl|dash\+xml/.test(ct);
+        if (STREAM_RES_EXT.test(u) || isMediaInit || isMediaCt) {
+          if (/\.(ts|m4s|m4f|cmfv|cmfa|fmp4|init)(\?|#|$)/i.test(u)) continue;
+          reported.add(u);
+          items.push({
+            url: u,
+            type: ct,
+            size: p.encodedBodySize || p.transferSize || 0,
+            name: pageTitle,
+          });
+        }
+      }
+    } catch {}
+
+    reportPageMediaItems(items);
   }
   scanMedia();
   document.addEventListener('play', scanMedia, true);
   document.addEventListener('loadedmetadata', scanMedia, true);
   let n = 0;
   const iv = setInterval(() => { scanMedia(); if (++n > 20) clearInterval(iv); }, 3000);
+
+  async function trySaveInMemoryBlob(video) {
+    const src = video ? (video.currentSrc || video.src || '') : '';
+    if (!src || !src.startsWith('blob:')) return false;
+    const meta = blobMetaMap.get(src);
+    if (meta && meta.isMSE && !meta.isBlob) return false;
+
+    try {
+      const r = await fetch(src, { method: 'GET' });
+      if (!r || !r.ok) return false;
+      const ct = (r.headers.get('content-type') || meta?.type || 'video/mp4').toLowerCase();
+      let ext = 'mp4';
+      if (ct.includes('webm')) ext = 'webm';
+      else if (ct.includes('quicktime')) ext = 'mov';
+      else if (ct.includes('x-matroska')) ext = 'mkv';
+      else if (ct.includes('mpeg') && ct.startsWith('audio/')) ext = 'mp3';
+      const baseTitle = (document.title || 'video').replace(/[\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'video';
+      const a = document.createElement('a');
+      a.href = src;
+      a.download = `${baseTitle}.${ext}`;
+      a.style.display = 'none';
+      (document.body || document.documentElement).appendChild(a);
+      passThrough = a;
+      a.click();
+      setTimeout(() => { try { a.remove(); } catch {} }, 1000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function findEmbeddedPlayerUrl(contextEl) {
+    const scope = (contextEl && contextEl.closest && contextEl.closest('article, main, section, .player')) || document;
+    const iframes = queryAllDeep(scope, 'iframe[src]');
+    for (const ifr of iframes) {
+      const src = ifr.src || ifr.getAttribute('src') || '';
+      if (!/^https?:/i.test(src)) continue;
+      try {
+        const h = new URL(src).hostname.toLowerCase();
+        if (EMBED_PLAYER_HOST.test(h)) return src;
+      } catch {}
+    }
+    return '';
+  }
+
+  api.runtime.onMessage?.addListener((msg, _sender, sendResponse) => {
+    if (msg && msg.type === 'extractOrSaveTabVideo') {
+      (async () => {
+        const videos = queryAllDeep(document, 'video').filter((v) => isMainVideo(v, true));
+        const primary = videos[0] || queryAllDeep(document, 'video')[0] || null;
+        if (primary) {
+          const src = primary.currentSrc || primary.src || '';
+          if (src && /^https?:/i.test(src)) {
+            sendResponse({ directUrl: src, title: document.title || '', referer: location.href });
+            return;
+          }
+          if (src && src.startsWith('blob:') && msg.quality !== 'audio') {
+            if (await trySaveInMemoryBlob(primary)) {
+              sendResponse({ savedBlob: true });
+              return;
+            }
+          }
+        }
+        const embed = findEmbeddedPlayerUrl(primary);
+        if (embed) {
+          sendResponse({ directUrl: embed, title: document.title || '', referer: location.href });
+          return;
+        }
+        sendResponse(null);
+      })();
+      return true;
+    }
+    return false;
+  });
 
   // ---------- 3. IDM-Style Floating Video Download Button Overlay ----------
   const KNOWN_PLATFORMS = /(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|twitter\.com|x\.com|facebook\.com|fb\.watch|instagram\.com|tiktok\.com|twitch\.tv|reddit\.com)/i;
@@ -243,14 +418,32 @@
       display: flex !important;
       align-items: center !important;
       justify-content: center !important;
-      padding: 7px 9px !important;
+      padding: 7px 8px !important;
       border-left: 1px solid rgba(255, 255, 255, 0.25) !important;
-      border-top-right-radius: 5px !important;
-      border-bottom-right-radius: 5px !important;
       transition: background 0.15s !important;
     }
     .hbdm-toggle:hover {
       background: rgba(255, 255, 255, 0.22) !important;
+    }
+    .hbdm-close {
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      padding: 7px 8px !important;
+      border-left: 1px solid rgba(255, 255, 255, 0.22) !important;
+      border-top-right-radius: 5px !important;
+      border-bottom-right-radius: 5px !important;
+      opacity: 0.85 !important;
+      transition: background 0.15s, opacity 0.15s !important;
+    }
+    .hbdm-close:hover {
+      background: rgba(235, 64, 52, 0.78) !important;
+      opacity: 1 !important;
+    }
+    .hbdm-close-icon {
+      width: 12px !important;
+      height: 12px !important;
+      fill: currentColor !important;
     }
     .hbdm-arrow {
       width: 14px !important;
@@ -262,8 +455,8 @@
       position: absolute !important;
       top: calc(100% + 6px) !important;
       right: 0 !important;
-      min-width: 290px !important;
-      max-height: 380px !important;
+      min-width: 295px !important;
+      max-height: 410px !important;
       overflow-y: auto !important;
       background: #1e1e1e !important;
       border: 1px solid #3c3c3c !important;
@@ -293,10 +486,25 @@
       cursor: pointer !important;
       transition: background 0.15s, color 0.15s !important;
     }
+    .hbdm-item.hbdm-item-subtle {
+      color: #a8a8b0 !important;
+      font-size: 11.5px !important;
+      padding: 6px 10px !important;
+    }
+    .hbdm-item.hbdm-item-subtle:hover {
+      background: rgba(255, 255, 255, 0.1) !important;
+      color: #ffffff !important;
+    }
     .hbdm-item-left {
       display: flex !important;
       align-items: center !important;
       gap: 8px !important;
+      min-width: 0 !important;
+    }
+    .hbdm-item-label {
+      overflow: hidden !important;
+      text-overflow: ellipsis !important;
+      white-space: nowrap !important;
     }
     .hbdm-item-badge {
       font-size: 10px !important;
@@ -383,9 +591,10 @@
 
   function createMenuItem(opts) {
     const item = document.createElement('div');
-    item.className = 'hbdm-item';
+    item.className = 'hbdm-item' + (opts.subtle ? ' hbdm-item-subtle' : '');
     if (opts.action) item.setAttribute('data-action', opts.action);
     if (opts.quality) item.setAttribute('data-quality', opts.quality);
+    if (opts.streamUrl) item.setAttribute('data-stream-url', opts.streamUrl);
     if (opts.estimatedBytes !== undefined && opts.estimatedBytes !== null) {
       item.setAttribute('data-estimated-bytes', String(opts.estimatedBytes));
     }
@@ -397,6 +606,7 @@
     iconSpan.textContent = opts.icon || '';
 
     const labelSpan = document.createElement('span');
+    labelSpan.className = 'hbdm-item-label';
     labelSpan.textContent = opts.label || '';
 
     left.appendChild(iconSpan);
@@ -418,7 +628,31 @@
     return div;
   }
 
-  function populateQualityMenu(menu, ytData) {
+  function appendHideMenuOptions(menu) {
+    menu.appendChild(createMenuDivider());
+    menu.appendChild(createMenuItem({
+      action: 'hide-video',
+      icon: '🙈',
+      label: t('ovHideVideo'),
+      subtle: true,
+    }));
+    if (location.hostname) {
+      menu.appendChild(createMenuItem({
+        action: 'hide-site',
+        icon: '🚫',
+        label: t('ovHideSite', [location.hostname.replace(/^www\./i, '')]),
+        subtle: true,
+      }));
+    }
+    menu.appendChild(createMenuItem({
+      action: 'hide-global',
+      icon: '⏸️',
+      label: t('ovHideGlobal'),
+      subtle: true,
+    }));
+  }
+
+  function populateQualityMenu(menu, ytData, tabStreams) {
     while (menu.firstChild) menu.removeChild(menu.firstChild);
 
     if (ytData && Array.isArray(ytData.adaptiveFormats) && ytData.adaptiveFormats.length > 0) {
@@ -503,16 +737,66 @@
         icon: '📋',
         label: t('qCopyLink')
       }));
+      appendHideMenuOptions(menu);
       return;
     }
 
-    menu.appendChild(createMenuItem({ action: 'download', quality: 'best', icon: '🌟', label: t('qBest'), badge: t('qAuto') }));
-    menu.appendChild(createMenuItem({ action: 'download', quality: '1080', icon: '🎬', label: t('qFullHd'), badge: '1080p MP4' }));
-    menu.appendChild(createMenuItem({ action: 'download', quality: '720', icon: '📺', label: t('qHd'), badge: '720p MP4' }));
-    menu.appendChild(createMenuItem({ action: 'download', quality: '480', icon: '📱', label: t('qStandard'), badge: '480p MP4' }));
+    // Non-YouTube sites: surface captured HLS master resolutions or direct stream items when available
+    const streams = Array.isArray(tabStreams) ? tabStreams.filter((s) => (s.method || 'GET') === 'GET') : [];
+    const masterWithHeights = streams.find((s) => s.isMaster && Array.isArray(s.heights) && s.heights.length > 0);
+    if (masterWithHeights) {
+      const topMeta = getQualityMeta(masterWithHeights.heights[0]);
+      menu.appendChild(createMenuItem({
+        action: 'download',
+        quality: 'best',
+        streamUrl: masterWithHeights.url,
+        icon: '🌟',
+        label: t('qBestWith', [topMeta.badge]),
+        badge: 'HLS',
+      }));
+      menu.appendChild(createMenuDivider());
+      masterWithHeights.heights.forEach((h) => {
+        const meta = getQualityMeta(h);
+        menu.appendChild(createMenuItem({
+          action: 'download',
+          quality: String(h),
+          streamUrl: masterWithHeights.url,
+          icon: meta.icon,
+          label: `${meta.label} (${h}p)`,
+          badge: `${h}p MP4`,
+        }));
+      });
+    } else if (streams.length > 0 && !KNOWN_PLATFORMS.test(location.hostname)) {
+      menu.appendChild(createMenuItem({ action: 'download', quality: 'best', icon: '🌟', label: t('qBest'), badge: t('qAuto') }));
+      menu.appendChild(createMenuDivider());
+      streams.slice(0, 5).forEach((s) => {
+        const kLabel = s.kind === 'hls' ? 'HLS' : s.kind === 'dash' ? 'DASH' : (s.type ? s.type.split('/').pop().toUpperCase() : 'MP4');
+        const sizeBadge = s.size > 0 ? formatBytes(s.size) : kLabel;
+        menu.appendChild(createMenuItem({
+          action: 'download',
+          quality: 'best',
+          streamUrl: s.url,
+          estimatedBytes: s.size || 0,
+          icon: s.kind === 'hls' || s.kind === 'dash' ? '📡' : '🎬',
+          label: s.name || t('qCapturedStream', [kLabel]),
+          badge: sizeBadge,
+        }));
+      });
+    } else {
+      menu.appendChild(createMenuItem({ action: 'download', quality: 'best', icon: '🌟', label: t('qBest'), badge: t('qAuto') }));
+      menu.appendChild(createMenuItem({ action: 'download', quality: '1080', icon: '🎬', label: t('qFullHd'), badge: '1080p MP4' }));
+      menu.appendChild(createMenuItem({ action: 'download', quality: '720', icon: '📺', label: t('qHd'), badge: '720p MP4' }));
+      menu.appendChild(createMenuItem({ action: 'download', quality: '480', icon: '📱', label: t('qStandard'), badge: '480p MP4' }));
+    }
+
     menu.appendChild(createMenuDivider());
     menu.appendChild(createMenuItem({ action: 'download-audio', quality: 'audio', icon: '🎵', label: t('qAudioOnly'), badge: 'MP3' }));
     menu.appendChild(createMenuItem({ action: 'copy', icon: '📋', label: t('qCopyLink') }));
+    appendHideMenuOptions(menu);
+  }
+
+  function currentVideoKey(video) {
+    return (video && (video.currentSrc || video.src || video.getAttribute('src'))) || location.href;
   }
 
   function createOverlay(video, player) {
@@ -554,16 +838,29 @@
       </svg>
     `;
 
+    // Quick close / dismiss button on the overlay bar
+    const closeBtn = document.createElement('div');
+    closeBtn.className = 'hbdm-close';
+    closeBtn.title = t('ovCloseTitle');
+    closeBtn.innerHTML = `
+      <svg class="hbdm-close-icon" viewBox="0 0 24 24">
+        <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+      </svg>
+    `;
+
     // Dropdown menu with dynamic quality items
     const menu = document.createElement('div');
     menu.className = 'hbdm-menu';
 
     bar.appendChild(mainBtn);
     bar.appendChild(toggle);
+    bar.appendChild(closeBtn);
     bar.appendChild(menu);
     shadow.appendChild(bar);
 
     let resetTimer = null;
+    let cachedStreams = [];
+
     function setSuccessState(text) {
       bar.classList.add('hbdm-success');
       mainBtn.querySelector('.hbdm-text').textContent = text;
@@ -575,22 +872,33 @@
       }, 3000);
     }
 
-    function triggerDownload(kind, quality, estimatedBytes) {
+    function dismissThisOverlay() {
+      dismissedVideos.set(video, currentVideoKey(video));
+      host.remove();
+    }
+
+    async function triggerDownload(kind, quality, estimatedBytes, explicitStreamUrl) {
       menu.classList.remove('hbdm-open');
       host.classList.remove('hbdm-menu-open');
-      const url = getCanonicalVideoUrl(video);
       if (resetTimer) { clearTimeout(resetTimer); resetTimer = null; }
       bar.classList.remove('hbdm-success');
       mainBtn.querySelector('.hbdm-text').textContent = t('ovSending');
-      send({
-        type: 'download',
-        url: url,
-        filename: '', // let app / yt-dlp determine the filename safely
-        referer: location.href,
-        kind: kind,
-        quality: quality || 'best',
-        estimatedBytes: estimatedBytes || 0
-      }).then((r) => {
+
+      // Ensure latest performance/DOM resources are reported before resolving
+      scanMedia();
+
+      const hostName = location.hostname.toLowerCase();
+      if (KNOWN_PLATFORMS.test(hostName) && !explicitStreamUrl) {
+        const url = getCanonicalVideoUrl(video);
+        const r = await send({
+          type: 'download',
+          url,
+          filename: '',
+          referer: location.href,
+          kind,
+          quality: quality || 'best',
+          estimatedBytes: estimatedBytes || 0,
+        });
         if (r && r.ok && r.duplicate) {
           setSuccessState('ℹ️ ' + t('msgDuplicate'));
         } else if (r && r.ok) {
@@ -598,47 +906,140 @@
         } else {
           setSuccessState('⚠️ ' + errText(r));
         }
+        return;
+      }
+
+      // Generic / corporate / LMS sites: resolve direct <video src>, sniffed HLS/DASH/MP4 stream, Blob, or iframe
+      const rawSrc = video ? (video.currentSrc || video.src || '') : '';
+      const directUrl = explicitStreamUrl || ((rawSrc && /^https?:/i.test(rawSrc) && !rawSrc.startsWith('blob:')) ? rawSrc : '');
+      const effectiveQuality = kind === 'audio' ? 'audio' : (quality || 'best');
+
+      const r = await send({
+        type: 'smartVideoDownload',
+        pageUrl: location.href,
+        directUrl,
+        pageTitle: document.title || '',
+        referer: location.href,
+        quality: effectiveQuality,
+        estimatedBytes: estimatedBytes || 0,
       });
+
+      if (r && r.ok && r.duplicate) {
+        setSuccessState('ℹ️ ' + t('msgDuplicate'));
+        return;
+      }
+      if (r && r.ok) {
+        setSuccessState(kind === 'audio' ? t('ovSentAudio') : t('ovSentVideo'));
+        return;
+      }
+
+      // Fallback 1: In-memory Blob created via URL.createObjectURL(blob) (e.g. POST/Bearer API streams)
+      if (r && r.tryBlobFallback) {
+        if (rawSrc && rawSrc.startsWith('blob:') && kind !== 'audio') {
+          if (await trySaveInMemoryBlob(video)) {
+            setSuccessState(t('ovSavedBrowser'));
+            return;
+          }
+        }
+        // Fallback 2: Embedded player iframe (Vimeo, Bunny, Cloudflare, Kaltura, etc.)
+        const embedUrl = findEmbeddedPlayerUrl(player || video);
+        const fallbackUrl = embedUrl || location.href;
+        const r2 = await send({
+          type: 'download',
+          url: fallbackUrl,
+          title: document.title || '',
+          filename: '',
+          referer: location.href,
+          kind,
+          quality: quality || 'best',
+          estimatedBytes: estimatedBytes || 0,
+        });
+        if (r2 && r2.ok) {
+          setSuccessState(kind === 'audio' ? t('ovSentAudio') : t('ovSentVideo'));
+        } else {
+          setSuccessState('⚠️ ' + errText(r2));
+        }
+        return;
+      }
+
+      setSuccessState('⚠️ ' + errText(r));
     }
 
     function bindMenuEvents() {
       menu.querySelectorAll('.hbdm-item').forEach((item) => {
-        item.addEventListener('click', (e) => {
+        item.addEventListener('click', async (e) => {
           if (!e.isTrusted) return;
           e.stopPropagation();
           const action = item.getAttribute('data-action');
           const quality = item.getAttribute('data-quality') || 'best';
+          const streamUrl = item.getAttribute('data-stream-url') || '';
           const estimatedBytes = parseInt(item.getAttribute('data-estimated-bytes') || '0', 10);
           if (action === 'download') {
-            triggerDownload('video', quality, estimatedBytes);
+            triggerDownload('video', quality, estimatedBytes, streamUrl);
           } else if (action === 'download-audio') {
-            triggerDownload('audio', 'audio', estimatedBytes);
+            triggerDownload('audio', 'audio', estimatedBytes, streamUrl);
           } else if (action === 'copy') {
-            const url = getCanonicalVideoUrl(video);
+            let url = streamUrl || '';
+            if (!url) {
+              if (!KNOWN_PLATFORMS.test(location.hostname) && cachedStreams.length > 0) {
+                url = cachedStreams[0].url;
+              } else {
+                url = getCanonicalVideoUrl(video);
+              }
+            }
             try {
               navigator.clipboard.writeText(url);
               setSuccessState(t('ovCopied'));
             } catch {}
             menu.classList.remove('hbdm-open');
             host.classList.remove('hbdm-menu-open');
+          } else if (action === 'hide-video') {
+            dismissThisOverlay();
+          } else if (action === 'hide-site') {
+            await send({ type: 'overlayVisibility', host: location.hostname, disable: true });
+            if (state.settings) {
+              const cur = Array.isArray(state.settings.disabledHosts) ? state.settings.disabledHosts : [];
+              state.settings.disabledHosts = [...cur, location.hostname.toLowerCase()];
+            }
+            removeAllOverlays();
+          } else if (action === 'hide-global') {
+            await send({ type: 'overlayVisibility', action: 'disableGlobal' });
+            if (state.settings) state.settings.showOverlay = false;
+            removeAllOverlays();
           }
         });
       });
     }
 
-    function renderMenu(data) {
-      populateQualityMenu(menu, data || currentYtData);
+    function renderMenu(data, streams) {
+      if (Array.isArray(streams)) cachedStreams = streams;
+      populateQualityMenu(menu, data || currentYtData, cachedStreams);
       bindMenuEvents();
     }
 
-    host.updateQualityMenu = renderMenu;
-    renderMenu(currentYtData);
+    host.updateQualityMenu = (data) => renderMenu(data, cachedStreams);
+    renderMenu(currentYtData, cachedStreams);
 
-    // Toggle dropdown
-    toggle.addEventListener('click', (e) => {
+    // Dismiss button click
+    closeBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
+      e.stopPropagation();
+      dismissThisOverlay();
+    });
+
+    // Toggle dropdown (and refresh captured streams on generic sites)
+    toggle.addEventListener('click', async (e) => {
       if (!e.isTrusted) return;
       e.stopPropagation();
       window.dispatchEvent(new CustomEvent('HBDM_REQUEST_YT_DATA'));
+      const willOpen = !menu.classList.contains('hbdm-open');
+      if (willOpen && !/youtube\.com|youtu\.be/i.test(location.hostname)) {
+        scanMedia();
+        const mediaList = await send({ type: 'getMedia' });
+        if (Array.isArray(mediaList)) {
+          renderMenu(currentYtData, mediaList);
+        }
+      }
       const open = menu.classList.toggle('hbdm-open');
       host.classList.toggle('hbdm-menu-open', open);
     });
@@ -662,14 +1063,18 @@
       e.stopPropagation();
       const bestItem = menu.querySelector('.hbdm-item[data-quality="best"]');
       const est = bestItem ? parseInt(bestItem.getAttribute('data-estimated-bytes') || '0', 10) : 0;
-      triggerDownload('video', 'best', est);
+      const streamUrl = bestItem ? (bestItem.getAttribute('data-stream-url') || '') : '';
+      triggerDownload('video', 'best', est, streamUrl);
     });
 
     return host;
   }
 
-  function isMainVideo(video) {
+  function isMainVideo(video, ignoreDismiss = false) {
     if (!video) return false;
+    if (!ignoreDismiss && dismissedVideos.has(video) && dismissedVideos.get(video) === currentVideoKey(video)) {
+      return false;
+    }
 
     // Reklam videolarını kesinlikle atla (YouTube reklamları ve belirgin reklam kapsayıcıları)
     if (video.closest && video.closest('.video-ads, .ytp-ad-player-overlay, .ad-container, #ad-container, [data-ad-container]')) {
@@ -706,6 +1111,11 @@
       return true;
     }
 
+    // Skip silent, control-free decorative background loops on landing pages
+    if (video.loop && video.muted && !video.controls && (!video.duration || video.duration < 30)) {
+      return false;
+    }
+
     // Diğer siteler: Boyut kontrolü
     const rect = video.getBoundingClientRect();
     const w = rect.width || video.videoWidth || 0;
@@ -723,6 +1133,7 @@
   }
 
   function attachToVideo(video) {
+    if (!isOverlayEnabledForPage()) return;
     if (!isMainVideo(video)) return;
 
     const host = location.hostname.toLowerCase();
@@ -742,20 +1153,23 @@
       player = video.closest('div[data-video-id], div[role="presentation"], div[role="region"]') ||
                video.parentElement;
     } else {
-      player = video.closest('.video-js, .plyr, .jwplayer, [data-player], .player') ||
-               video.parentElement;
+      player = (video.closest && video.closest('.video-js, .plyr, .jwplayer, [data-player], .player')) ||
+               video.parentElement ||
+               (video.getRootNode && video.getRootNode().host ? video.getRootNode() : null);
     }
 
-    if (!player) return;
+    if (!player || !player.querySelector) return;
 
     // Zaten eklenmişse tekrar ekleme
     if (player.querySelector('.hbdm-video-overlay-host')) {
       return;
     }
 
-    const pos = window.getComputedStyle(player).position;
-    if (pos === 'static') {
-      player.style.position = 'relative';
+    if (player instanceof Element) {
+      const pos = window.getComputedStyle(player).position;
+      if (pos === 'static') {
+        player.style.position = 'relative';
+      }
     }
 
     const overlay = createOverlay(video, player);
@@ -764,6 +1178,7 @@
 
   // X (Twitter) tweetlerinin altındaki işlem butonlarına (Like, Retweet yanı) indirme butonu ekler
   function scanXTweetActions() {
+    if (!isOverlayEnabledForPage()) return;
     const tweets = document.querySelectorAll('article[data-testid="tweet"]');
     tweets.forEach((tweet) => {
       const hasVideo = tweet.querySelector('video, [data-testid="videoComponent"], [data-testid="videoPlayer"]');
@@ -860,6 +1275,11 @@
   }
 
   function scanVideos() {
+    if (!isOverlayEnabledForPage()) {
+      removeAllOverlays();
+      return;
+    }
+
     if (/youtube\.com|youtu\.be/i.test(location.hostname)) {
       if (!location.pathname.startsWith('/watch') && !location.pathname.startsWith('/shorts')) {
         const old = document.querySelectorAll('.hbdm-video-overlay-host');
@@ -876,7 +1296,7 @@
       return;
     }
 
-    const videos = document.querySelectorAll('video');
+    const videos = queryAllDeep(document, 'video');
     videos.forEach((v) => {
       if (isMainVideo(v)) attachToVideo(v);
     });

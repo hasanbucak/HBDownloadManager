@@ -272,5 +272,47 @@
   },
   "xBtnFailed": {
     "message": "Failed"
+  },
+  "popupShowOverlay": {
+    "message": "Show download button over videos"
+  },
+  "popupSiteOverlay": {
+    "message": "Show button on this site ($HOST$)",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "ovCloseTitle": {
+    "message": "Hide download button"
+  },
+  "ovHideVideo": {
+    "message": "Hide on this video"
+  },
+  "ovHideSite": {
+    "message": "Don't show on this site ($HOST$)",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "ovHideGlobal": {
+    "message": "Disable floating video button"
+  },
+  "ovSavedBrowser": {
+    "message": "✓ Downloaded!"
+  },
+  "qCapturedStream": {
+    "message": "Captured Stream ($K$)",
+    "placeholders": {
+      "k": {
+        "content": "$1"
+      }
+    }
+  },
+  "popupSavedBlob": {
+    "message": "Downloaded ✓"
   }
 }

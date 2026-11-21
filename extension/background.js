@@ -7,14 +7,16 @@ const t = (k, subs) => { try { return api.i18n.getMessage(k, subs) || k; } catch
 const IS_FIREFOX = typeof browser !== 'undefined' && String(browser.runtime.getURL('')).startsWith('moz-extension:');
 const IS_SAFARI = !IS_FIREFOX && typeof browser !== 'undefined' && !!browser.runtime.sendNativeMessage && !chrome.downloads?.onDeterminingFilename;
 
-const DEFAULTS = { port: 48213, intercept: true, minSizeMB: 0, sniff: true, autoLaunch: true };
+const DEFAULTS = { port: 48213, intercept: true, minSizeMB: 0, sniff: true, autoLaunch: true, showOverlay: true, disabledHosts: [] };
 const NATIVE_HOST = 'com.hasanbucak.hbdownloadmanager';
 // Native messaging host bundled with the app (Chrome/Brave/Edge/Firefox); Safari talks to its app extension.
 const BROWSER = IS_FIREFOX ? 'firefox' : IS_SAFARI ? 'safari' : (navigator.brave ? 'brave' : (/OPR\/|Opera/i.test(navigator.userAgent) ? 'opera' : (/Edg\//.test(navigator.userAgent) ? 'edge' : 'chrome')));
 
 const MEDIA_EXT = /\.(mp4|m4v|webm|mkv|mov|avi|flv|mp3|m4a|aac|ogg|opus|wav|flac)(\?|#|$)/i;
+const NON_MEDIA_EXT = /\.(zip|rar|7z|tar|gz|tgz|bz2|xz|dmg|pkg|iso|exe|msi|apk|deb|rpm|pdf|doc|docx|xls|xlsx|ppt|pptx|wasm|bin|js|css|json|xml|woff2?|ttf|otf)(\?|#|$)/i;
 const FRAGMENT = /\.(ts|m4s|m4f|cmfv|cmfa|fmp4|init)(\?|#|$)|[/_.-](seg|segment|chunk|frag|fragment)[-_]?\d+/i;
 const IGNORED_HOSTS = /(^|\.)googlevideo\.com$|(^|\.)fbcdn\.net$|(^|\.)twimg\.com$/i;
+const KNOWN_YT_PLATFORMS = /(^|\.)(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|twitter\.com|x\.com|facebook\.com|fb\.watch|instagram\.com|tiktok\.com|twitch\.tv|reddit\.com)$/i;
 
 // ---------- Settings ----------
 async function getSettings() {
@@ -259,14 +261,61 @@ function stopProgress() {
   if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
 }
 
-async function cookiesFor(url) {
+function sameSiteOrHost(urlA, urlB) {
   try {
-    const list = await api.cookies.getAll({ url });
+    const a = new URL(urlA).hostname.toLowerCase();
+    const b = new URL(urlB).hostname.toLowerCase();
+    if (!a || !b) return false;
+    if (a === b || a.endsWith('.' + b) || b.endsWith('.' + a)) return true;
+    const pa = a.split('.'), pb = b.split('.');
+    return pa.length >= 2 && pb.length >= 2 && pa.slice(-2).join('.') === pb.slice(-2).join('.');
+  } catch {
+    return false;
+  }
+}
+
+async function cookiesFor(url, referer) {
+  try {
+    const primary = await api.cookies.getAll({ url });
+    const mergedMap = new Map();
+    const put = (c) => {
+      const k = `${c.domain || ''}\t${c.path || '/'}\t${c.name}`;
+      if (!mergedMap.has(k)) mergedMap.set(k, c);
+    };
+    primary.forEach(put);
+
+    // Chrome CHIPS partitioned cookies (e.g. embedded LMS/Vimeo/SSO iframes)
+    if (referer) {
+      try {
+        const topOrigin = new URL(referer).origin;
+        const part = await api.cookies.getAll({ url, partitionKey: { topLevelSite: topOrigin } });
+        (part || []).forEach(put);
+      } catch {}
+    }
+
+    // Include path-scoped cookies from the page URL on the same site (e.g. Tomcat JSESSIONID on /ilkadim/eep)
+    if (referer && sameSiteOrHost(url, referer)) {
+      try {
+        const refCookies = await api.cookies.getAll({ url: referer });
+        (refCookies || []).forEach(put);
+      } catch {}
+    }
+
+    const all = [...mergedMap.values()];
+    const headerSource = primary.length ? primary : all;
+    const seenNames = new Set();
+    const headerPairs = [];
+    for (const c of headerSource) {
+      if (!seenNames.has(c.name)) {
+        seenNames.add(c.name);
+        headerPairs.push(`${c.name}=${c.value}`);
+      }
+    }
     return {
-      header: list.map((c) => `${c.name}=${c.value}`).join('; '),
-      list: list.map((c) => ({
+      header: headerPairs.join('; '),
+      list: all.map((c) => ({
         name: c.name, value: c.value, domain: c.domain, path: c.path,
-        secure: !!c.secure, expirationDate: c.expirationDate || 0,
+        secure: !!c.secure, httpOnly: !!c.httpOnly, expirationDate: c.expirationDate || 0,
       })),
     };
   } catch {
@@ -288,7 +337,7 @@ function failure(code) {
   return { ok: false, error: code, message: t(ERROR_KEYS[code] || 'errNetwork') };
 }
 
-async function sendToApp({ url, filename, referer, kind, quality, estimatedBytes }) {
+async function sendToApp({ url, filename, title, referer, kind, quality, estimatedBytes, headers }) {
   const settings = await getSettings();
   let app = await ping(settings);
   if (!app && settings.autoLaunch && lastPingStatus === 'offline') {
@@ -299,12 +348,15 @@ async function sendToApp({ url, filename, referer, kind, quality, estimatedBytes
     return failure('app ' + lastPingStatus);
   }
 
-  const ck = await cookiesFor(url);
+  const ck = await cookiesFor(url, referer);
   const payload = {
-    url, filename: filename || '', referer: referer || '', kind: kind || 'file',
+    url, filename: filename || '', title: title || '', referer: referer || '', kind: kind || 'file',
     estimatedBytes: estimatedBytes || 0,
     userAgent: navigator.userAgent, cookieHeader: ck.header, cookies: ck.list,
   };
+  if (headers && typeof headers === 'object' && Object.keys(headers).length > 0) {
+    payload.headers = headers;
+  }
   if (kind === 'video' || kind === 'audio') {
     payload.quality = quality || 'best';
   }
@@ -321,11 +373,11 @@ async function sendToApp({ url, filename, referer, kind, quality, estimatedBytes
     return failure('app error');
   }
   if (j.duplicate) {
-    notify(t('msgDuplicate'), filename || url);
+    notify(t('msgDuplicate'), filename || title || url);
     startProgress();
     return { ok: true, duplicate: true };
   }
-  notify(kind === 'video' || kind === 'audio' ? t('notifVideoTitle') : t('notifSentTitle'), filename || url);
+  notify(kind === 'video' || kind === 'audio' ? t('notifVideoTitle') : t('notifSentTitle'), filename || title || url);
   startProgress();
   return { ok: true };
 }
@@ -446,10 +498,31 @@ if (api.downloads?.onDeterminingFilename) {
   });
 }
 
-// ---------- Media sniffing ----------
+// ---------- Media sniffing & request header capture ----------
 const mem = new Map(); // tabId -> Map(url -> info)   (fallback when storage.session is unavailable)
+const reqMetaById = new Map();   // requestId -> { method, headers, time }
+const headersByKey = new Map();  // normalizeKey(url) -> { method, headers, time }
+const SAFE_FORWARD_HEADERS = new Set([
+  'authorization', 'origin', 'accept', 'x-requested-with',
+  'x-csrf-token', 'x-xsrf-token', 'x-auth-token', 'x-access-token',
+]);
+
+function pruneReqCaches() {
+  const now = Date.now();
+  if (reqMetaById.size > 400) {
+    for (const [k, v] of reqMetaById) {
+      if (now - v.time > 60000 || reqMetaById.size > 300) reqMetaById.delete(k);
+    }
+  }
+  if (headersByKey.size > 250) {
+    for (const [k, v] of headersByKey) {
+      if (now - v.time > 600000 || headersByKey.size > 180) headersByKey.delete(k);
+    }
+  }
+}
 
 async function readMedia(tabId) {
+  if (tabId === undefined || tabId === null || tabId < 0) return [];
   if (api.storage.session) {
     const key = 'media:' + tabId;
     const r = await api.storage.session.get(key);
@@ -484,16 +557,42 @@ function normalizeKey(url) {
   }
 }
 
+function looksLikeMasterHlsUrl(url) {
+  return /master|playlist|manifest/i.test(url) && !/chunklist|rendition|audio[_-]|subtitles?|captions?|\.vtt/i.test(url);
+}
+
 async function addMedia(tabId, info) {
   if (tabId < 0) return;
   const settings = await getSettings();
   if (!settings.sniff) return;
   const list = await readMedia(tabId);
   const key = normalizeKey(info.url);
+  const cachedReq = headersByKey.get(key);
+  const mergedHeaders = { ...(cachedReq?.headers || {}), ...(info.headers || {}) };
+  const method = info.method || cachedReq?.method || 'GET';
+  const isMaster = !!(info.isMaster || (info.kind === 'hls' && looksLikeMasterHlsUrl(info.url)));
   const idx = list.findIndex((m) => m.key === key);
-  const entry = { ...info, key, name: withExtension(info.name, info.url, info.type) };
+  const entry = {
+    ...info,
+    key,
+    method,
+    isMaster,
+    heights: Array.isArray(info.heights) ? info.heights : [],
+    headers: Object.keys(mergedHeaders).length ? mergedHeaders : undefined,
+    name: withExtension(info.name, info.url, info.type, info.kind),
+  };
   if (idx >= 0) {
-    if ((info.size || 0) > (list[idx].size || 0)) list[idx] = { ...list[idx], ...entry };
+    const prev = list[idx];
+    list[idx] = {
+      ...prev,
+      ...entry,
+      size: Math.max(prev.size || 0, entry.size || 0),
+      isMaster: !!(prev.isMaster || entry.isMaster),
+      heights: (entry.heights && entry.heights.length) ? entry.heights : (prev.heights || []),
+      headers: { ...(prev.headers || {}), ...(entry.headers || {}) },
+      name: (info.name && info.name.trim()) ? entry.name : prev.name,
+    };
+    await writeMedia(tabId, list);
     return;
   }
   list.unshift(entry);
@@ -501,12 +600,34 @@ async function addMedia(tabId, info) {
   await writeMedia(tabId, list);
 }
 
-function guessName(url, type) {
+function parseContentDispositionName(cd) {
+  if (!cd) return '';
+  const utf8 = cd.match(/filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\r\n]+)/);
+  if (utf8) {
+    try { return decodeURIComponent(utf8[1].trim().replace(/^"|"$/g, '')); } catch {}
+  }
+  const plain = cd.match(/filename\s*=\s*"([^"]+)"/i) || cd.match(/filename\s*=\s*([^;\r\n]+)/i);
+  return plain ? plain[1].trim().replace(/^"|"$/g, '') : '';
+}
+
+function extFromMime(type, kind) {
+  const tLower = String(type || '').toLowerCase().split(';')[0].trim();
+  const map = {
+    'video/mp4': 'mp4', 'video/webm': 'webm', 'video/x-matroska': 'mkv',
+    'video/quicktime': 'mov', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a',
+    'audio/x-m4a': 'm4a', 'audio/aac': 'aac', 'audio/ogg': 'ogg', 'audio/wav': 'wav',
+  };
+  if (map[tLower]) return map[tLower];
+  if (kind === 'media') return 'mp4';
+  return '';
+}
+
+function guessName(url, type, kind) {
   try {
     const u = new URL(url);
     let n = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '') || u.hostname;
-    if (!/\.[a-z0-9]{2,5}$/i.test(n) && type) {
-      const ext = { 'video/mp4': 'mp4', 'video/webm': 'webm', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'video/quicktime': 'mov' }[type.toLowerCase()];
+    if (!/\.[a-z0-9]{2,5}$/i.test(n)) {
+      const ext = extFromMime(type, kind);
       if (ext) n += '.' + ext;
     }
     return n;
@@ -515,59 +636,274 @@ function guessName(url, type) {
   }
 }
 
+function sanitizeTitleText(raw) {
+  return String(raw || '').replace(/[\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
 // Page-provided names (e.g. document.title) carry no extension: take it from the URL or the MIME type
-function withExtension(name, url, type) {
-  const fallback = guessName(url, type);
+function withExtension(name, url, type, kind) {
+  const fallback = guessName(url, type, kind);
   if (!name) return fallback;
-  const clean = String(name).replace(/[\/:*?"<>|\x00-\x1f]+/g, ' ').trim().slice(0, 120);
+  const clean = sanitizeTitleText(name);
   if (!clean) return fallback;
   if (/\.[a-z0-9]{2,5}$/i.test(clean)) return clean;
   const m = fallback.match(/\.([a-z0-9]{2,5})$/i);
-  return m ? clean + '.' + m[1] : clean;
+  if (m && !/^(m3u8|mpd)$/i.test(m[1])) return clean + '.' + m[1];
+  const ext = extFromMime(type, kind);
+  return ext ? clean + '.' + ext : clean;
 }
 
 function headerVal(headers, name) {
   const h = (headers || []).find((x) => x.name.toLowerCase() === name);
   return h ? h.value : '';
 }
-function classify(url, ct) {
+
+function classify(url, ct, details) {
   ct = (ct || '').toLowerCase();
-  if (/\.m3u8(\?|#|$)/i.test(url) || /mpegurl/.test(ct)) return 'hls';
-  if (/\.mpd(\?|#|$)/i.test(url) || /dash\+xml/.test(ct)) return 'dash';
+  if (/\.m3u8(\?|#|$)/i.test(url) || /[?&](format|type|ext)=m3u8(\b|&|$)/i.test(url) || /mpegurl/.test(ct)) return 'hls';
+  if (/\.mpd(\?|#|$)/i.test(url) || /[?&](format|type|ext)=mpd(\b|&|$)/i.test(url) || /dash\+xml/.test(ct)) return 'dash';
   if (FRAGMENT.test(url)) return null;
+  if (/^(text\/html|text\/css|text\/javascript|application\/javascript|application\/json|image\/)/i.test(ct)) return null;
   if (/^(video|audio)\//.test(ct)) {
     if (/mp2t|iso\.segment|x-mpegurl/.test(ct)) return null;
     return 'media';
   }
-  if (/octet-stream/.test(ct) && MEDIA_EXT.test(url)) return 'media';
+  const cdName = details?.cdName || '';
+  if (cdName && MEDIA_EXT.test(cdName)) return 'media';
+  // Requests initiated directly by <video>/<audio> elements often come back as application/octet-stream on enterprise portals
+  if (details?.resourceType === 'media' && !NON_MEDIA_EXT.test(url)) return 'media';
+  if (/octet-stream/.test(ct)) {
+    if (MEDIA_EXT.test(url)) return 'media';
+    if (details?.hasContentRange && (details.size || 0) >= 1024 * 1024 && !NON_MEDIA_EXT.test(url)) return 'media';
+  }
   return null;
+}
+
+if (api.webRequest?.onSendHeaders) {
+  const onSend = (d) => {
+    if (d.tabId < 0) return;
+    const hdrs = {};
+    for (const h of d.requestHeaders || []) {
+      const lower = (h.name || '').toLowerCase();
+      if (SAFE_FORWARD_HEADERS.has(lower) && h.value) {
+        hdrs[h.name] = h.value;
+      }
+    }
+    const meta = { method: (d.method || 'GET').toUpperCase(), headers: hdrs, time: Date.now() };
+    reqMetaById.set(d.requestId, meta);
+    if (Object.keys(hdrs).length > 0 || meta.method !== 'GET') {
+      headersByKey.set(normalizeKey(d.url), meta);
+    }
+    pruneReqCaches();
+  };
+  const filter = { urls: ['<all_urls>'], types: ['media', 'xmlhttprequest', 'other', 'object'] };
+  try {
+    api.webRequest.onSendHeaders.addListener(onSend, filter, ['requestHeaders', 'extraHeaders']);
+  } catch {
+    try { api.webRequest.onSendHeaders.addListener(onSend, filter, ['requestHeaders']); } catch {}
+  }
 }
 
 if (api.webRequest?.onHeadersReceived) {
   api.webRequest.onHeadersReceived.addListener(
     (d) => {
       if (d.tabId < 0 || d.statusCode >= 400) return;
+      // Clear captured streams only on a real top-level document load (never on SPA pushState route changes)
+      if (d.type === 'main_frame' && d.frameId === 0) {
+        clearMedia(d.tabId);
+      }
       let host = '';
       try { host = new URL(d.url).hostname; } catch {}
       if (IGNORED_HOSTS.test(host)) return;
       const ct = headerVal(d.responseHeaders, 'content-type');
-      const kind = classify(d.url, ct);
-      if (!kind) return;
+      const cd = headerVal(d.responseHeaders, 'content-disposition');
+      const cdName = parseContentDispositionName(cd);
       let size = parseInt(headerVal(d.responseHeaders, 'content-length'), 10) || 0;
-      const cr = headerVal(d.responseHeaders, 'content-range').match(/\/(\d+)/);
+      const crHeader = headerVal(d.responseHeaders, 'content-range');
+      const cr = crHeader.match(/\/(\d+)/);
       if (cr) size = parseInt(cr[1], 10);
+      const kind = classify(d.url, ct, { resourceType: d.type, cdName, hasContentRange: !!crHeader, size });
+      if (!kind) return;
       if (kind === 'media' && size > 0 && size < 300 * 1024) return;
-      addMedia(d.tabId, { url: d.url, type: ct.split(';')[0], size, kind, time: Date.now() });
+      const reqMeta = reqMetaById.get(d.requestId);
+      reqMetaById.delete(d.requestId);
+      addMedia(d.tabId, {
+        url: d.url,
+        type: ct.split(';')[0].trim(),
+        size,
+        kind,
+        frameId: d.frameId || 0,
+        method: reqMeta?.method || (d.method || 'GET').toUpperCase(),
+        headers: reqMeta?.headers,
+        name: cdName || '',
+        time: Date.now(),
+      });
     },
     { urls: ['<all_urls>'], types: ['media', 'xmlhttprequest', 'other', 'object', 'main_frame'] },
     ['responseHeaders']
   );
 }
 
-api.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.status === 'loading' && info.url) clearMedia(tabId);
-});
 api.tabs.onRemoved.addListener((tabId) => clearMedia(tabId));
+
+function hostOf(rawUrl) {
+  try { return new URL(rawUrl).hostname.toLowerCase(); } catch { return ''; }
+}
+
+function isGenericBasename(name) {
+  const stem = String(name || '').replace(/\.[a-z0-9]{2,5}$/i, '').trim();
+  return !stem || /^(master|index|playlist|manifest|stream|video|media|playback|download|content|file|\d+)$/i.test(stem);
+}
+
+// Selects the best replayable GET stream captured in a tab (preferring master HLS/DASH playlists, then largest media)
+function pickBestStream(list) {
+  const replayable = (list || []).filter((m) => (m.method || 'GET') === 'GET' && /^https?:/i.test(m.url));
+  if (!replayable.length) return null;
+
+  const manifests = replayable.filter((m) => m.kind === 'hls' || m.kind === 'dash');
+  if (manifests.length) {
+    const explicitMaster = manifests.find((m) => m.isMaster);
+    if (explicitMaster) return explicitMaster;
+    const urlMaster = manifests.find((m) => looksLikeMasterHlsUrl(m.url));
+    if (urlMaster) return urlMaster;
+    // Players fetch the master playlist right before variant renditions: within a 15 s window, pick the earliest manifest
+    const newestTime = manifests[0].time || 0;
+    const recentBatch = manifests.filter((m) => newestTime - (m.time || 0) < 15000 && !/audio[_-]|subtitles?|\.vtt/i.test(m.url));
+    if (recentBatch.length) return recentBatch[recentBatch.length - 1];
+    return manifests[0];
+  }
+
+  const mediaItems = replayable.filter((m) => m.kind === 'media');
+  if (mediaItems.length) {
+    return [...mediaItems].sort((a, b) => (b.size || 0) - (a.size || 0) || (b.time || 0) - (a.time || 0))[0];
+  }
+  return replayable[0];
+}
+
+async function dispatchStreamDownload({ streamUrl, entry, pageTitle, referer, quality }) {
+  const key = normalizeKey(streamUrl);
+  const cachedReq = headersByKey.get(key);
+  const headers = { ...(cachedReq?.headers || {}), ...(entry?.headers || {}) };
+  const isManifest = entry?.kind === 'hls' || entry?.kind === 'dash' || /\.(m3u8|mpd)(\?|#|$)/i.test(streamUrl);
+  const cleanTitle = sanitizeTitleText(pageTitle || (entry?.name && !isGenericBasename(entry.name) ? entry.name : ''));
+
+  if (KNOWN_YT_PLATFORMS.test(hostOf(streamUrl))) {
+    return sendToApp({
+      url: streamUrl,
+      referer: referer || streamUrl,
+      kind: quality === 'audio' ? 'audio' : 'video',
+      quality: quality || 'best',
+      headers,
+    });
+  }
+
+  if (isManifest || quality === 'audio') {
+    return sendToApp({
+      url: streamUrl,
+      title: cleanTitle,
+      referer: referer || streamUrl,
+      kind: quality === 'audio' ? 'audio' : 'video',
+      quality: quality || 'best',
+      estimatedBytes: entry?.size || 0,
+      headers,
+    });
+  }
+
+  // Direct progressive MP4/WebM/API video stream -> download via multi-segment SegmentedDownloader
+  const rawName = (entry?.name && !isGenericBasename(entry.name)) ? entry.name : (cleanTitle || entry?.name || '');
+  const filename = withExtension(rawName, streamUrl, entry?.type || 'video/mp4', 'media');
+  return sendToApp({
+    url: streamUrl,
+    filename,
+    referer: referer || streamUrl,
+    kind: 'file',
+    estimatedBytes: entry?.size || 0,
+    headers,
+  });
+}
+
+async function smartVideoDownload({ tabId, frameId, pageUrl, directUrl, pageTitle, referer, quality, estimatedBytes, fromContentScript }) {
+  const effectiveReferer = referer || pageUrl || '';
+  const pageHost = hostOf(pageUrl || effectiveReferer);
+
+  // 1) Known yt-dlp platforms (YouTube, X, Instagram, Vimeo, etc.) always go straight to yt-dlp
+  if (!directUrl && KNOWN_YT_PLATFORMS.test(pageHost)) {
+    return sendToApp({
+      url: pageUrl,
+      referer: effectiveReferer,
+      kind: quality === 'audio' ? 'audio' : 'video',
+      quality: quality || 'best',
+      estimatedBytes: estimatedBytes || 0,
+    });
+  }
+
+  const list = await readMedia(tabId);
+
+  // 2) Explicit stream URL (either chosen in menu/popup or direct <video src="https://...">)
+  if (directUrl && /^https?:/i.test(directUrl)) {
+    const key = normalizeKey(directUrl);
+    const matched = list.find((m) => m.key === key || m.url === directUrl);
+    return dispatchStreamDownload({
+      streamUrl: directUrl,
+      entry: matched || (estimatedBytes ? { size: estimatedBytes } : null),
+      pageTitle,
+      referer: effectiveReferer,
+      quality,
+    });
+  }
+
+  // 3) Generic / enterprise SPA page (e.g. blob: MSE player): use the best sniffed network stream for this frame/tab
+  const frameMatches = (frameId && frameId > 0) ? list.filter((m) => m.frameId === frameId) : [];
+  const best = pickBestStream(frameMatches.length ? frameMatches : list);
+  if (best) {
+    return dispatchStreamDownload({
+      streamUrl: best.url,
+      entry: best,
+      pageTitle: pageTitle || best.name,
+      referer: effectiveReferer,
+      quality,
+    });
+  }
+
+  // 4) No GET stream sniffed yet: let the content script check in-memory Blob (POST/createObjectURL) or embedded iframes
+  if (fromContentScript) {
+    return { ok: false, tryBlobFallback: true };
+  }
+
+  if (tabId >= 0 && api.tabs?.sendMessage) {
+    try {
+      const tabRes = await new Promise((resolve) => {
+        api.tabs.sendMessage(tabId, { type: 'extractOrSaveTabVideo', quality: quality || 'best' }, (r) => {
+          resolve(api.runtime.lastError ? null : r);
+        });
+      });
+      if (tabRes && tabRes.savedBlob) {
+        return { ok: true, savedBlob: true };
+      }
+      if (tabRes && tabRes.directUrl && /^https?:/i.test(tabRes.directUrl)) {
+        return dispatchStreamDownload({
+          streamUrl: tabRes.directUrl,
+          entry: null,
+          pageTitle: tabRes.title || pageTitle,
+          referer: tabRes.referer || effectiveReferer,
+          quality,
+        });
+      }
+    } catch {}
+  }
+
+  // 5) Ultimate fallback: pass page URL to yt-dlp generic extractor
+  if (pageUrl && /^https?:/i.test(pageUrl)) {
+    return sendToApp({
+      url: pageUrl,
+      title: sanitizeTitleText(pageTitle),
+      referer: effectiveReferer,
+      kind: quality === 'audio' ? 'audio' : 'video',
+      quality: quality || 'best',
+    });
+  }
+  return failure('app error');
+}
 
 // ---------- Context menu ----------
 const menus = api.contextMenus || api.menus;
@@ -607,10 +943,31 @@ initServiceWorker();
 menus?.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'dm-link') {
     const url = info.linkUrl || info.srcUrl;
-    if (url) sendToApp({ url, referer: info.pageUrl || tab?.url, kind: 'file' });
+    if (url && /^https?:/i.test(url)) {
+      sendToApp({ url, referer: info.pageUrl || tab?.url, kind: 'file' });
+    } else if (info.pageUrl || tab?.url) {
+      smartVideoDownload({
+        tabId: tab ? tab.id : -1,
+        frameId: info.frameId || 0,
+        pageUrl: info.frameUrl || info.pageUrl || tab?.url,
+        pageTitle: tab?.title || '',
+        referer: info.pageUrl || tab?.url,
+        quality: 'best',
+      });
+    }
   } else if (info.menuItemId === 'dm-page-video') {
-    const url = info.pageUrl || tab?.url;
-    if (url) sendToApp({ url, referer: url, kind: 'video' });
+    const pageUrl = info.frameUrl || info.pageUrl || tab?.url;
+    if (pageUrl) {
+      smartVideoDownload({
+        tabId: tab ? tab.id : -1,
+        frameId: info.frameId || 0,
+        pageUrl,
+        directUrl: (info.srcUrl && /^https?:/i.test(info.srcUrl)) ? info.srcUrl : '',
+        pageTitle: tab?.title || '',
+        referer: info.pageUrl || tab?.url || pageUrl,
+        quality: 'best',
+      });
+    }
   }
 });
 
@@ -630,7 +987,11 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           });
           break;
         }
-        case 'getMedia': sendResponse(await readMedia(msg.tabId)); break;
+        case 'getMedia': {
+          const targetTabId = sender.tab ? sender.tab.id : msg.tabId;
+          sendResponse(await readMedia(targetTabId));
+          break;
+        }
         case 'downloads': {
           if (sender.tab) throw new Error('Unauthorized');
           sendResponse(await getDownloads());
@@ -642,6 +1003,40 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           break;
         }
         case 'download': sendResponse(await sendToApp(msg)); break;
+        case 'smartVideoDownload': {
+          const tabId = sender.tab ? sender.tab.id : msg.tabId;
+          const frameId = sender.tab ? (sender.frameId || 0) : (msg.frameId || 0);
+          sendResponse(await smartVideoDownload({
+            tabId,
+            frameId,
+            pageUrl: msg.pageUrl || msg.url || sender.tab?.url || '',
+            directUrl: msg.directUrl || '',
+            pageTitle: msg.pageTitle || sender.tab?.title || '',
+            referer: msg.referer || sender.tab?.url || msg.pageUrl || '',
+            quality: msg.quality || 'best',
+            estimatedBytes: msg.estimatedBytes || 0,
+            fromContentScript: !!sender.tab,
+          }));
+          break;
+        }
+        case 'overlayVisibility': {
+          const cur = await getSettings();
+          const hosts = Array.isArray(cur.disabledHosts) ? [...cur.disabledHosts] : [];
+          if (msg.action === 'disableGlobal') {
+            await setSettings({ showOverlay: false });
+          } else if (msg.action === 'enableGlobal') {
+            await setSettings({ showOverlay: true });
+          } else if (msg.host) {
+            const h = String(msg.host).toLowerCase().trim();
+            if (h) {
+              const filtered = hosts.filter((x) => x !== h);
+              if (msg.disable) filtered.push(h);
+              await setSettings({ disabledHosts: filtered });
+            }
+          }
+          sendResponse({ ok: true, settings: await getSettings() });
+          break;
+        }
         case 'setSettings': {
           if (sender.tab) throw new Error('Unauthorized');
           await setSettings(msg.settings || {});
@@ -656,9 +1051,21 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case 'pageMedia': {
           if (sender.tab) {
             for (const m of msg.items || []) {
-              const kind = classify(m.url, m.type || '');
+              const explicitKind = (m.kind === 'hls' || m.kind === 'dash' || m.kind === 'media') ? m.kind : null;
+              const kind = explicitKind || classify(m.url, m.type || '');
               if (kind || MEDIA_EXT.test(m.url)) {
-                await addMedia(sender.tab.id, { url: m.url, type: m.type || '', size: 0, kind: kind || 'media', time: Date.now(), name: m.name });
+                await addMedia(sender.tab.id, {
+                  url: m.url,
+                  type: m.type || '',
+                  size: m.size || 0,
+                  kind: kind || 'media',
+                  frameId: sender.frameId || 0,
+                  method: m.method || 'GET',
+                  isMaster: !!m.isMaster,
+                  heights: m.heights || [],
+                  time: Date.now(),
+                  name: m.name || '',
+                });
               }
             }
           }

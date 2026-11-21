@@ -272,5 +272,47 @@
   },
   "xBtnFailed": {
     "message": "Başarısız"
+  },
+  "popupShowOverlay": {
+    "message": "Video üstünde indirme butonunu göster"
+  },
+  "popupSiteOverlay": {
+    "message": "Bu sitede butonu göster ($HOST$)",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "ovCloseTitle": {
+    "message": "İndirme butonunu gizle"
+  },
+  "ovHideVideo": {
+    "message": "Bu videoda gizle"
+  },
+  "ovHideSite": {
+    "message": "Bu sitede gösterme ($HOST$)",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      }
+    }
+  },
+  "ovHideGlobal": {
+    "message": "Video üstü butonu tamamen kapat"
+  },
+  "ovSavedBrowser": {
+    "message": "✓ İndirildi!"
+  },
+  "qCapturedStream": {
+    "message": "Yakalanan Akış ($K$)",
+    "placeholders": {
+      "k": {
+        "content": "$1"
+      }
+    }
+  },
+  "popupSavedBlob": {
+    "message": "İndirildi ✓"
   }
 }

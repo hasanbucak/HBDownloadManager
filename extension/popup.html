@@ -22,12 +22,14 @@
   <section class="controls">
     <label class="toggle"><input type="checkbox" id="intercept"> <span data-i18n="popupIntercept">Send downloads to the app</span></label>
     <label class="toggle"><input type="checkbox" id="sniff"> <span data-i18n="popupSniff">Capture videos on pages</span></label>
+    <label class="toggle"><input type="checkbox" id="showOverlay"> <span data-i18n="popupShowOverlay">Show download button over videos</span></label>
+    <label id="siteOverlayRow" class="toggle sub-toggle hidden"><input type="checkbox" id="siteOverlay"> <span id="siteOverlayText"></span></label>
     <label class="toggle"><input type="checkbox" id="autoLaunch"> <span data-i18n="popupAutoLaunch">Open the app when a download arrives</span></label>
   </section>
 
   <section>
-    <div style="margin-bottom:6px;">
-      <select id="videoQuality" style="width:100%; padding:6px 8px; border-radius:4px; background:#252526; color:#ffffff; border:1px solid #3c3c3c; font-size:12px; cursor:pointer;">
+    <div class="quality-wrap">
+      <select id="videoQuality" class="quality-select">
         <option value="best" data-i18n="popupQBest">🌟 Best quality (1080p/4K MP4)</option>
         <option value="1080" data-i18n="popupQ1080">🎬 Full HD (1080p MP4)</option>
         <option value="720" data-i18n="popupQ720">📺 HD (720p MP4)</option>

@@ -13,7 +13,10 @@ button { display: block; width: 100%; margin: 4px 0; padding: 7px 10px; border: 
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 button.small { width: auto; margin: 0; padding: 4px 10px; font-size: 12px; }
-.toggle { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.toggle { display: flex; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; }
+.sub-toggle { padding-left: 18px; font-size: 12px; color: var(--muted); }
+.quality-wrap { margin-bottom: 6px; }
+.quality-select { width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); font-size: 12px; cursor: pointer; }
 .box { margin: 10px 12px; padding: 10px; border-radius: 8px; background: rgba(220, 60, 60, .12); color: #c33; }
 .hidden { display: none !important; }
 .muted { color: var(--muted); margin: 4px 0; }
