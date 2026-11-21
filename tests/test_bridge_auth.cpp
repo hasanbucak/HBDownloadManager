@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include "LocalServer.h"
 #include "BridgeToken.h"
+#include "DownloadManager.h"
 #include "test_guard.h"
 
 class ServerThread : public QThread {
@@ -133,6 +134,7 @@ private slots:
     void testDnsRebindingBlocked();
     void testPayloadTooLargeReturns413();
     void testRefreshUrlBridgeAction();
+    void testCustomHeadersAndTitleSanitized();
     void testIdleSocketTimeout();
 
 private:
@@ -537,6 +539,61 @@ void TestBridgeAuth::testRefreshUrlBridgeAction() {
     QVERIFY(okResp.contains("\"ok\":true"));
 
     // Clean up
+    ReqOpts rmReq;
+    rmReq.m_method = "POST";
+    rmReq.m_path = "/action";
+    rmReq.m_body = QStringLiteral("{\"id\":\"%1\",\"action\":\"remove\"}").arg(id).toUtf8();
+    const QByteArray rmResp = sendRawHttpRequest(buildRequest(rmReq));
+    QVERIFY2(rmResp.startsWith("HTTP/1.1 200 OK"), rmResp.constData());
+}
+
+void TestBridgeAuth::testCustomHeadersAndTitleSanitized() {
+    ReqOpts createReq;
+    createReq.m_method = "POST";
+    createReq.m_path = "/download";
+    createReq.m_body =
+        "{"
+        "\"url\":\"http://127.0.0.1:9/eep/hls/237/master.m3u8\","
+        "\"kind\":\"video\","
+        "\"title\":\"Ders 1.2 - Kurumsal Egitim\","
+        "\"referer\":\"https://portal.example/eep/main/activity/237\","
+        "\"headers\":{"
+            "\"Authorization\":\"Bearer tok_123\\r\\nInjected: bad\","
+            "\"Origin\":\"https://portal.example\","
+            "\"Host\":\"evil.example\","
+            "\"Range\":\"bytes=99-100\","
+            "\"Bad Header\":\"nope\""
+        "}"
+        "}";
+    const QByteArray createResp = sendRawHttpRequest(buildRequest(createReq));
+    QVERIFY2(createResp.startsWith("HTTP/1.1 200 OK"), createResp.constData());
+
+    const int bodyPos = createResp.indexOf("\r\n\r\n");
+    QVERIFY(bodyPos != -1);
+    const QJsonObject created = QJsonDocument::fromJson(createResp.mid(bodyPos + 4)).object();
+    const QString id = created.value(QStringLiteral("id")).toString();
+    QVERIFY(!id.isEmpty());
+
+    bool found = false;
+    const QList<DownloadItem> items = DownloadManager::instance().items();
+    for (int i = 0; i < items.size(); ++i) {
+        if (items.at(i).m_id == id) {
+            found = true;
+            const DownloadItem &it = items.at(i);
+            QCOMPARE(it.m_fileName, QStringLiteral("Ders 1.2 - Kurumsal Egitim"));
+            QVERIFY(it.m_fileNameExplicit);
+            QCOMPARE(it.m_headers.value(QStringLiteral("Authorization")),
+                     QStringLiteral("Bearer tok_123Injected: bad"));
+            QCOMPARE(it.m_headers.value(QStringLiteral("Origin")),
+                     QStringLiteral("https://portal.example"));
+            QVERIFY(!it.m_headers.contains(QStringLiteral("Host")));
+            QVERIFY(!it.m_headers.contains(QStringLiteral("Range")));
+            QVERIFY(!it.m_headers.contains(QStringLiteral("Bad Header")));
+            break;
+        }
+    }
+    QVERIFY(found);
+
     ReqOpts rmReq;
     rmReq.m_method = "POST";
     rmReq.m_path = "/action";

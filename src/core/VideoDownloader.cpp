@@ -1,4 +1,5 @@
 #include "VideoDownloader.h"
+#include "MediaHosts.h"
 #include "PathUtils.h"
 #include <QDebug>
 #include <QDir>
@@ -244,7 +245,25 @@ void VideoDownloader::start() {
         qualityTag = "%(height& [{}p]|)s";
     }
 
-    QString outputTemplate = QDir(m_item.m_directory).filePath("%(title)s" + qualityTag + ".%(ext)s");
+    const bool useExplicitStem = m_item.m_fileNameExplicit
+                                 && !m_item.m_fileName.isEmpty()
+                                 && !MediaHosts::isStreamingSite(m_item.m_url.host());
+    QString titleExpr = QStringLiteral("%(title)s");
+    if (useExplicitStem) {
+        static const QRegularExpression mediaExtRe(
+            QStringLiteral("\\.(mp4|m4v|mkv|webm|mov|avi|flv|mp3|m4a|aac|wav|flac|ogg|opus|m3u8|mpd)$"),
+            QRegularExpression::CaseInsensitiveOption);
+        QString stem = m_item.m_fileName;
+        stem.remove(mediaExtRe);
+        // Escape '%' so yt-dlp's output template parser treats the page title literally
+        stem.replace(QLatin1Char('%'), QStringLiteral("%%"));
+        stem = PathUtils::sanitizeFileName(stem.trimmed());
+        if (!stem.isEmpty()) {
+            titleExpr = stem;
+        }
+    }
+
+    QString outputTemplate = QDir(m_item.m_directory).filePath(titleExpr + qualityTag + ".%(ext)s");
 
     QStringList args;
     args << "--ignore-config"
@@ -304,6 +323,21 @@ void VideoDownloader::start() {
 
     if (!m_item.m_headers.value("Referer").isEmpty()) {
         args << "--referer" << m_item.m_headers.value("Referer");
+    }
+
+    for (QMap<QString, QString>::const_iterator it = m_item.m_headers.constBegin(); it != m_item.m_headers.constEnd(); ++it) {
+        const QString lower = it.key().toLower();
+        if (lower == QLatin1String("user-agent") ||
+            lower == QLatin1String("referer") ||
+            lower == QLatin1String("cookie")) {
+            continue;
+        }
+        QString cleanVal = it.value();
+        cleanVal.remove(QLatin1Char('\r'));
+        cleanVal.remove(QLatin1Char('\n'));
+        if (!cleanVal.isEmpty()) {
+            args << "--add-header" << QString("%1:%2").arg(it.key(), cleanVal);
+        }
     }
 
     args << "--" << m_item.m_url.toString();
@@ -395,6 +429,19 @@ void VideoDownloader::parseOutputLine(const QString &line) {
 
     if (line.startsWith("TITLE:")) {
         QString rawTitle = line.mid(6).trimmed();
+        if (m_item.m_fileNameExplicit
+            && !m_item.m_fileName.isEmpty()
+            && !MediaHosts::isStreamingSite(m_item.m_url.host())) {
+            static const QRegularExpression mediaExtRe(
+                QStringLiteral("\\.(mp4|m4v|mkv|webm|mov|avi|flv|mp3|m4a|aac|wav|flac|ogg|opus|m3u8|mpd)$"),
+                QRegularExpression::CaseInsensitiveOption);
+            QString explicitStem = m_item.m_fileName;
+            explicitStem.remove(mediaExtRe);
+            explicitStem = explicitStem.trimmed();
+            if (!explicitStem.isEmpty()) {
+                rawTitle = explicitStem;
+            }
+        }
         if (!rawTitle.isEmpty()) {
             QString safeTitle = PathUtils::sanitizeFileName(rawTitle);
             QString qualTag;

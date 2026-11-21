@@ -471,11 +471,58 @@ void LocalServer::handleRequest(QTcpSocket *socket, const HttpRequest &req) {
             }
         }
 
+        if (obj.contains("headers") && obj["headers"].isObject()) {
+            static const QRegularExpression headerNameRe(QStringLiteral("^[A-Za-z0-9-]{1,64}$"));
+            const QJsonObject hdrs = obj["headers"].toObject();
+            for (QJsonObject::const_iterator it = hdrs.constBegin(); it != hdrs.constEnd(); ++it) {
+                const QString name = it.key().trimmed();
+                if (!headerNameRe.match(name).hasMatch()) continue;
+                const QString lower = name.toLower();
+                if (lower == QLatin1String("host") ||
+                    lower == QLatin1String("connection") ||
+                    lower == QLatin1String("content-length") ||
+                    lower == QLatin1String("transfer-encoding") ||
+                    lower == QLatin1String("range") ||
+                    lower == QLatin1String("if-range") ||
+                    lower == QLatin1String("cookie") ||
+                    lower == QLatin1String("upgrade") ||
+                    lower == QLatin1String("te") ||
+                    lower == QLatin1String("trailer")) {
+                    continue;
+                }
+                QString val = it.value().toString();
+                val.remove(QLatin1Char('\r'));
+                val.remove(QLatin1Char('\n'));
+                if (!val.isEmpty() && val.size() <= 8192) {
+                    item.m_headers[name] = val;
+                }
+            }
+        }
+
         if (obj.contains("referer")) {
-            item.m_headers["Referer"] = obj["referer"].toString();
+            QString ref = obj["referer"].toString();
+            ref.remove(QLatin1Char('\r'));
+            ref.remove(QLatin1Char('\n'));
+            if (!ref.isEmpty()) {
+                item.m_headers["Referer"] = ref;
+            }
         }
         if (obj.contains("userAgent")) {
-            item.m_headers["User-Agent"] = obj["userAgent"].toString();
+            QString ua = obj["userAgent"].toString();
+            ua.remove(QLatin1Char('\r'));
+            ua.remove(QLatin1Char('\n'));
+            if (!ua.isEmpty()) {
+                item.m_headers["User-Agent"] = ua;
+            }
+        }
+        if (!item.m_fileNameExplicit
+            && (item.m_kind == DownloadKindVideo || item.m_kind == DownloadKindAudio)
+            && obj.contains("title")) {
+            const QString cleanTitle = PathUtils::sanitizeFileName(obj["title"].toString().trimmed());
+            if (!cleanTitle.isEmpty()) {
+                item.m_fileName = cleanTitle;
+                item.m_fileNameExplicit = true;
+            }
         }
         if (obj.contains("segments")) {
             item.m_requestedSegments = qBound(1, obj["segments"].toInt(8), 16);

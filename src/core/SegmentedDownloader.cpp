@@ -348,7 +348,25 @@ QNetworkRequest SegmentedDownloader::createRequest(const QUrl &url, const QStrin
 
     for (QMap<QString, QString>::const_iterator it = m_item.m_headers.constBegin(); it != m_item.m_headers.constEnd(); ++it) {
         QString value = it.value();
-        if (it.key().compare(QLatin1String("Referer"), Qt::CaseInsensitive) == 0) {
+        value.remove(QLatin1Char('\r'));
+        value.remove(QLatin1Char('\n'));
+        if (value.isEmpty()) continue;
+
+        const QString lowerKey = it.key().toLower();
+        if (lowerKey == QLatin1String("authorization") ||
+            lowerKey == QLatin1String("x-auth-token") ||
+            lowerKey == QLatin1String("x-access-token") ||
+            lowerKey == QLatin1String("x-csrf-token") ||
+            lowerKey == QLatin1String("x-xsrf-token")) {
+            // Never leak origin-bound auth tokens across a cross-host redirect (and avoid S3 400 errors)
+            if (m_item.m_originalUrl.isValid()
+                && !m_item.m_originalUrl.host().isEmpty()
+                && m_item.m_originalUrl.host().compare(url.host(), Qt::CaseInsensitive) != 0) {
+                continue;
+            }
+        }
+
+        if (lowerKey == QLatin1String("referer")) {
             // Cross-origin: send only the origin (strict-origin-when-cross-origin), as browsers do
             const QUrl ref(value);
             if (ref.isValid() && ref.host().compare(url.host(), Qt::CaseInsensitive) != 0) {

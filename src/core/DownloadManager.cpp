@@ -34,6 +34,23 @@ void copyEngineState(DownloadItem &dst, const DownloadItem &src) {
     }
     dst.m_fileNameExplicit = src.m_fileNameExplicit;
 }
+
+void scrubSensitiveAuth(DownloadItem &item) {
+    item.m_cookies = QJsonArray();
+    item.m_cookieHeader.clear();
+    for (QMap<QString, QString>::iterator it = item.m_headers.begin(); it != item.m_headers.end();) {
+        const QString lower = it.key().toLower();
+        if (lower == QLatin1String("authorization") ||
+            lower == QLatin1String("x-auth-token") ||
+            lower == QLatin1String("x-access-token") ||
+            lower == QLatin1String("x-csrf-token") ||
+            lower == QLatin1String("x-xsrf-token")) {
+            it = item.m_headers.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
 }
 
 DownloadManager& DownloadManager::instance() {
@@ -550,9 +567,8 @@ void DownloadManager::onSegmentedFinished(bool success, const QString &errMsg) {
     DownloadItem *it = findItem(id);
     if (it != NULL) {
         *it = updated;
-        // S4: Clear sensitive session cookies upon completion or permanent failure
-        it->m_cookies = QJsonArray();
-        it->m_cookieHeader.clear();
+        // S4: Clear sensitive session cookies and auth headers upon completion or permanent failure
+        scrubSensitiveAuth(*it);
 
         if (success) {
             emit atItemUpdated(*it);
@@ -704,9 +720,8 @@ void DownloadManager::onVideoFinished(bool success, const QString &finalPath, co
 
     DownloadItem *it = findItem(id);
     if (it != NULL) {
-        // S4: Clear sensitive session cookies upon completion or permanent failure
-        it->m_cookies = QJsonArray();
-        it->m_cookieHeader.clear();
+        // S4: Clear sensitive session cookies and auth headers upon completion or permanent failure
+        scrubSensitiveAuth(*it);
         // Kept after a failure so that removing the entry still cleans up; no longer needed once done
         it->m_tempPaths = (success ? QStringList() : updated.m_tempPaths);
 
