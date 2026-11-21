@@ -1,6 +1,6 @@
 # HB Download Manager — Proje Hafızası
 
-Son Güncelleme: 2026-10-30
+Son Güncelleme: 2026-11-21
 
 ## 1. Proje Özeti ve Mimari
 **HB Download Manager**, Qt 6 / C++17 ile yazılmış yüksek hızlı, çok parçalı (HTTP Range 1–16 segment, paralel bağlantı sınırı 6) dosya ve medya (`yt-dlp` + `ffmpeg`) indirme yöneticisi ve tarayıcı eklentisi (Chrome MV3, Firefox, Safari) sistemidir. Linux ve macOS üzerinde çapraz platform olarak çalışır.
@@ -63,6 +63,14 @@ Apple Silicon (`arm64`, Qt 6.12.0, AppleClang 21.0.0, CMake 4.4.5, Node v26.13.0
    - `SegmentedDownloader` içinde `QNetworkReply::setReadBufferSize` TCP geri-basıncı + 100 ms token-bucket zamanlayıcısı (`m_throttleTimer`, stall dedektörü korumalı ve EOF tampon boşaltmalı) ve `VideoDownloader` içinde `yt-dlp --limit-rate` entegrasyonu; aktif indirmeler arasında dinamik paylaştırma; durum çubuğunda hızlı seçim menüsü (`Sınırsız`, `10/5/2/1 MB/s`, `512 KB/s`, `Özel...`).
 4. **Süresi Dolan İndirme Adresini Güncelleme (`updateDownloadUrl` / `m_reprobeKeepSegments`):**
    - Sağ tık menüsünden (`İndirme Adresini Güncelle...`) ve yerel köprüden (`POST /action` `"refreshUrl"`) süresi dolan imzalı/CDN bağlantılarını mevcut `.part` dosyasını ve segment ilerlemesini silmeden yeniler; devam etmeden önce yeni URL üzerinde `Range` (206) ve birebir dosya boyutu doğrulaması yapar (uyuşmazlıkta `.part` korunarak temiz hata verilir).
+5. **Evrensel Kurumsal/SPA Video Akışı Yakalama, Özel İstek Başlıkları ve Bellek (Blob) Fallback (`extension/media_hook.js`, `extension/background.js`, `extension/content.js`, `extension/popup.js`, `src/server/LocalServer.cpp`, `src/core/VideoDownloader.cpp`, `src/core/SegmentedDownloader.cpp`, `src/core/DownloadManager.cpp`):**
+   - `media_hook.js` (`MAIN` world, `document_start`): `URL.createObjectURL` çağrılarını izleyerek gerçek `Blob` nesneleri ile MSE `MediaSource` akışlarını ayırt eder; ayrıca `fetch` ve `XMLHttpRequest` yanıtlarını pasif olarak inceleyerek uzantısız veya `text/plain` olarak sunulan `#EXTM3U` / `#EXT-X-STREAM-INF` master HLS listelerini, çözünürlüklerini ve `<MPD` DASH manifestlerini yakalar.
+   - `background.js`: `webRequest.onSendHeaders` ile medya/manifest isteklerindeki güvenli başlıkları (`Authorization`, `Origin`, `X-CSRF-Token`, `X-XSRF-Token`, `X-Auth-Token`, `X-Requested-With`) yakalar; uzantısız `application/octet-stream` medya akışlarını (`resourceType === 'media'` veya `Content-Range` >= 1 MB) algılar; SPA `pushState` geçişlerinde yakalanan medyayı silmez; `cookiesFor(url, referer)` ile hem CHIPS bölümlenmiş (partitioned) çerezleri hem de aynı sitedeki alt yol çerezlerini (örn. Tomcat `/ilkadim/eep` `JSESSIONID`) birleştirir; `smartVideoDownload` ile bilinen platformlar dışındaki sitelerde sayfa URL'si yerine yakalanan master HLS/DASH veya doğrudan medya akışını (ya da `Blob` bellek kaydını / gömülü oynatıcı `<iframe>` adresini) otomatik çözer.
+   - `LocalServer` / `VideoDownloader` / `SegmentedDownloader` / `DownloadManager`: `/download` uç noktasında CRLF ve hop-by-hop başlık arındırmalı `headers` ve `title` desteği; `VideoDownloader`'da `--add-header` aktarımı ve ham `.m3u8`/`.mpd` adreslerinde sayfa başlığının korunması; `SegmentedDownloader`'da farklı host yönlendirmelerinde `Authorization` sızıntısı koruması; indirme bittiğinde/hataya düştüğünde hassas `Authorization`/`X-*Token` başlıklarının `downloads.json`'dan temizlenmesi (`scrubSensitiveAuth`).
+6. **Video Üstü İndirme Butonunu Kapatma / Sitede Gizleme Kontrolleri (`extension/content.js`, `extension/popup.html`, `extension/popup.js`):**
+   - Yüzen **"Bu Videoyu İndir"** çubuğuna tek tıkla o videoda gizleyen `✕` düğmesi eklendi.
+   - Açılır menüye (`▾`) **Bu videoda gizle**, **Bu sitede gösterme (`<alan-adı>`)** ve **Video üstü butonu tamamen kapat** seçenekleri eklendi.
+   - Eklenti popup penceresine küresel **"Video üstünde indirme butonunu göster"** (`showOverlay`) ve aktif sekme için **"Bu sitede butonu göster (`<alan-adı>`)"** (`disabledHosts`) anahtarları eklendi (`storage.onChanged` ile sayfa yenilemeden anlık senkronize olur). Sessiz ve kontrolsüz arka plan dekoratif döngü videoları otomatik filtrelenir.
 
 ---
 
