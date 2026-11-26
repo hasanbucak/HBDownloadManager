@@ -7,8 +7,55 @@
 #include <QApplication>
 #include <QIcon>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
 #include <QSettings>
 #include <QTimer>
+
+#ifdef Q_OS_MACOS
+namespace {
+QIcon createMacMenuBarTemplateIcon() {
+    QIcon icon;
+    const int scales[] = { 1, 2 };
+    for (int i = 0; i < 2; ++i) {
+        const int dpr = scales[i];
+        const int px = 18 * dpr;
+        QPixmap pm(px, px);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        QPen ringPen(Qt::black, 1.55, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(ringPen);
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QRectF(1.6, 1.6, 14.8, 14.8));
+
+        // Segmented top dots + download arrow matching HB Download Manager's brand mark
+        p.setPen(Qt::NoPen);
+        p.setBrush(Qt::black);
+        p.drawEllipse(QPointF(9.0, 5.0), 0.85, 0.85);
+        p.drawEllipse(QPointF(9.0, 7.2), 0.95, 0.95);
+
+        QPen arrowPen(Qt::black, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(arrowPen);
+        p.drawLine(QPointF(9.0, 9.2), QPointF(9.0, 13.0));
+        QPainterPath chevron;
+        chevron.moveTo(6.3, 10.6);
+        chevron.lineTo(9.0, 13.3);
+        chevron.lineTo(11.7, 10.6);
+        p.drawPath(chevron);
+        p.end();
+
+        icon.addPixmap(pm);
+    }
+    icon.setIsMask(true);
+    return icon;
+}
+}
+#endif
 
 TrayManager::TrayManager(MainWindow *mainWindow, QObject *parent)
     : QObject(parent),
@@ -19,17 +66,26 @@ TrayManager::TrayManager(MainWindow *mainWindow, QObject *parent)
       m_actNew(NULL),
       m_actPauseAll(NULL),
       m_actResumeAll(NULL),
-      m_actQuit(NULL) {
+      m_actQuit(NULL),
+      m_showRetryTimer(new QTimer(this)),
+      m_showRetryCount(0) {
+#ifdef Q_OS_MACOS
+    QIcon icon = createMacMenuBarTemplateIcon();
+#else
     QIcon icon(":/icons/app_icon.png");
     if (icon.isNull()) {
         icon = QApplication::style()->standardIcon(QStyle::SP_ArrowDown);
     }
+#endif
     m_trayIcon->setIcon(icon);
 #ifdef Q_OS_MACOS
     m_trayIcon->setToolTip(tr("HB Download Manager"));
 #else
     m_trayIcon->setToolTip(tr("HB Download Manager (Linux)"));
 #endif
+
+    m_showRetryTimer->setInterval(500);
+    connect(m_showRetryTimer, SIGNAL(timeout()), this, SLOT(onShowRetryTimeout()));
 
     setupMenu();
 
@@ -65,8 +121,22 @@ void TrayManager::setupMenu() {
 }
 
 void TrayManager::show() {
+    m_showRetryCount = 0;
     if (QSystemTrayIcon::isSystemTrayAvailable()) {
         m_trayIcon->show();
+    }
+    if (!m_trayIcon->isVisible()) {
+        m_showRetryTimer->start();
+    }
+}
+
+void TrayManager::onShowRetryTimeout() {
+    m_showRetryCount++;
+    if (QSystemTrayIcon::isSystemTrayAvailable()) {
+        m_trayIcon->show();
+    }
+    if (m_trayIcon->isVisible() || m_showRetryCount >= 20) {
+        m_showRetryTimer->stop();
     }
 }
 

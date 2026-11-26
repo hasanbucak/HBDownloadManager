@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QSystemTrayIcon>
 #include <QMenu>
+#include <QTimer>
 
 class MainWindow;
 
@@ -21,6 +22,7 @@ signals:
 
 private slots:
     void onTrayIconActivated(QSystemTrayIcon::ActivationReason reason);
+    void onShowRetryTimeout();
     void onShowHideClicked();
     void onNewDownloadClicked();
     void onPauseAllClicked();
@@ -43,4 +45,6 @@ private:
     QAction *m_actPauseAll;
     QAction *m_actResumeAll;
     QAction *m_actQuit;
+    QTimer *m_showRetryTimer;
+    int m_showRetryCount;
 };

@@ -1,6 +1,6 @@
 # HB Download Manager — Proje Hafızası
 
-Son Güncelleme: 2026-11-21
+Son Güncelleme: 2026-11-26
 
 ## 1. Proje Özeti ve Mimari
 **HB Download Manager**, Qt 6 / C++17 ile yazılmış yüksek hızlı, çok parçalı (HTTP Range 1–16 segment, paralel bağlantı sınırı 6) dosya ve medya (`yt-dlp` + `ffmpeg`) indirme yöneticisi ve tarayıcı eklentisi (Chrome MV3, Firefox, Safari) sistemidir. Linux ve macOS üzerinde çapraz platform olarak çalışır.
@@ -71,6 +71,11 @@ Apple Silicon (`arm64`, Qt 6.12.0, AppleClang 21.0.0, CMake 4.4.5, Node v26.13.0
    - Yüzen **"Bu Videoyu İndir"** çubuğuna tek tıkla o videoda gizleyen `✕` düğmesi eklendi.
    - Açılır menüye (`▾`) **Bu videoda gizle**, **Bu sitede gösterme (`<alan-adı>`)** ve **Video üstü butonu tamamen kapat** seçenekleri eklendi.
    - Eklenti popup penceresine küresel **"Video üstünde indirme butonunu göster"** (`showOverlay`) ve aktif sekme için **"Bu sitede butonu göster (`<alan-adı>`)"** (`disabledHosts`) anahtarları eklendi (`storage.onChanged` ile sayfa yenilemeden anlık senkronize olur). Sessiz ve kontrolsüz arka plan dekoratif döngü videoları otomatik filtrelenir.
+7. **macOS `/Applications/HB Download Manager.app` Paketi, Kalıcı Menü Çubuğu İkonu ve Açılışta Başlatma (`scripts/install_macos_app.sh`, `src/ui/TrayManager.*`, `src/utils/MacPlatform.*`, `src/utils/AutoStart.cpp`, `src/main.cpp`):**
+   - `scripts/install_macos_app.sh`: Tam çözünürlüklü Retina `AppIcon.icns`, `Info.plist`, ad-hoc `codesign`, `lsregister` kaydı, Native Messaging manifestleri ve `launchctl bootstrap` ile `/Applications/HB Download Manager.app` paketini kurar (macOS Apps / Launchpad / Spotlight'ta kapalıyken de görünür).
+   - `TrayManager`: macOS üst menü çubuğu için koyu/açık temaya otomatik uyum sağlayan `@1x`/`@2x` şablon ikonu (`setIsMask(true)`) ve oturum açılış yarışlarına karşı tekrar denemeli `show()` mekanizması eklendi.
+   - `MacPlatform::installReopenHandler`: Uygulama arka plan menü çubuğu (`Accessory`) modunda çalışırken `/Applications` veya Apps üzerinden tıklandığında `kAEReopenApplication` (`'rapp'`) olayını yakalayıp ana pencereyi öne getirir.
+   - `AutoStart`: `LimitLoadToSessionType=Aqua` ve `KeepAlive={SuccessfulExit=false}` ile her açılışta otomatik başlar ve beklenmedik kapanmalarda menü çubuğu ikonunu korur.
 
 ---
 

@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include "core/DownloadManager.h"
 #include "server/LocalServer.h"
+#include "utils/AutoStart.h"
 #include "utils/ClipboardWatcher.h"
 #include "utils/MacPlatform.h"
 #include "ui/MainWindow.h"
@@ -304,9 +305,22 @@ int main(int argc, char *argv[]) {
     // Komut satırı argümanları kontrolü
     QStringList args = app.arguments();
     bool startMinimized = args.contains("--background") || args.contains("--minimized") || args.contains("--tray");
+#ifndef Q_OS_MACOS
     if (!QSystemTrayIcon::isSystemTrayAvailable()) {
         startMinimized = false;
     }
+#endif
+
+#ifdef Q_OS_MACOS
+    if (sandboxSettingsDir.isEmpty()) {
+        QSettings initSettings(QSettings::defaultFormat(), QSettings::UserScope,
+                               QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager"));
+        if (!initSettings.value(QStringLiteral("system/autoStartInitialized"), false).toBool()) {
+            AutoStart::setEnabled(true, QCoreApplication::applicationFilePath());
+            initSettings.setValue(QStringLiteral("system/autoStartInitialized"), true);
+        }
+    }
+#endif
 
     // Eğer doğrudan link verilmişse: hb-download-manager <url> veya --url <url>
     for (int i = 1; i < args.size() && !s_quitRequested; ++i) {
@@ -344,6 +358,13 @@ int main(int argc, char *argv[]) {
 #ifdef Q_OS_MACOS
     MacDockReopenFilter dockFilter(&mainWindow, &app);
     app.installEventFilter(&dockFilter);
+    // Fires when the user launches the app from /Applications, Apps (Launchpad), Spotlight, or Dock
+    // even while running in menu-bar-only (Accessory) background mode
+    MacPlatform::installReopenHandler([&mainWindow]() {
+        if (!QCoreApplication::instance()->property("hbdmQuitting").toBool()) {
+            mainWindow.restoreAndActivate();
+        }
+    });
 #endif
 
     return app.exec();

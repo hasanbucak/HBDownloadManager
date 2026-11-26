@@ -4,7 +4,24 @@
 #include <QGuiApplication>
 #import <AppKit/AppKit.h>
 
+@interface HBDMReopenHandler : NSObject
+@property (nonatomic, copy) void (^reopenBlock)(void);
+- (void)handleReopenEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent;
+@end
+
+@implementation HBDMReopenHandler
+- (void)handleReopenEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent {
+    (void)event;
+    (void)replyEvent;
+    if (self.reopenBlock) {
+        self.reopenBlock();
+    }
+}
+@end
+
 namespace MacPlatform {
+
+static HBDMReopenHandler *s_reopenHandler = nil;
 
 static bool isHeadlessPlatform() {
     const QString p = QGuiApplication::platformName();
@@ -42,6 +59,26 @@ void activateApplication() {
         [NSApp activateIgnoringOtherApps:YES];
 #pragma clang diagnostic pop
     }
+}
+
+void installReopenHandler(const std::function<void()> &onReopen) {
+    if (isHeadlessPlatform()) {
+        return;
+    }
+    if (s_reopenHandler == nil) {
+        s_reopenHandler = [[HBDMReopenHandler alloc] init];
+    }
+    std::function<void()> copy = onReopen;
+    s_reopenHandler.reopenBlock = ^{
+        if (copy) {
+            copy();
+        }
+    };
+    [[NSAppleEventManager sharedAppleEventManager]
+        setEventHandler:s_reopenHandler
+            andSelector:@selector(handleReopenEvent:withReplyEvent:)
+          forEventClass:kCoreEventClass
+             andEventID:kAEReopenApplication];
 }
 
 } // namespace MacPlatform
