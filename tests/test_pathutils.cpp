@@ -312,6 +312,7 @@ void TestPathUtils::testIsInsideDir() {
     QVERIFY(!PathUtils::isInsideDir(dir + "-evil/file.bin", dir));
     QDir().rmdir(dir + "-evil");
 
+#ifndef Q_OS_WIN
     // a symlinked FOLDER inside dir that points outside: files below it are outside
     QVERIFY(QFile::link(other, dir + "/lnk"));
     QVERIFY(!PathUtils::isInsideDir(dir + "/lnk/file.bin", dir));
@@ -319,6 +320,7 @@ void TestPathUtils::testIsInsideDir() {
     // a symlinked FILE is judged by where the link lives
     QVERIFY(QFile::link(other + "/target.bin", dir + "/filelink"));
     QVERIFY(PathUtils::isInsideDir(dir + "/filelink", dir));
+#endif
 
     // missing folders: false, never a crash
     QVERIFY(!PathUtils::isInsideDir(dir + "/missing/file.bin", dir));
@@ -354,6 +356,8 @@ void TestPathUtils::testAutoStartEnableDisableAndEscaping() {
     QVERIFY(content.contains(QStringLiteral("com.hasanbucak.hbdownloadmanager")));
     QVERIFY(content.contains(QStringLiteral("<key>RunAtLoad</key>")));
     QVERIFY(content.contains(QStringLiteral("&amp;")));
+#elif defined(Q_OS_WIN)
+    QVERIFY(content.contains(QStringLiteral("start \"\" \"")));
 #else
     QVERIFY(content.contains(QStringLiteral("[Desktop Entry]")));
     QVERIFY(content.contains(QStringLiteral("Exec=\"")));

@@ -13,9 +13,21 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
-#include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#include <share.h>
+#else
+#include <unistd.h>
+#endif
 
 qint64 SegmentedDownloader::s_stallMs = 30000;
 qint64 SegmentedDownloader::s_connectMs = 60000;
@@ -28,14 +40,84 @@ void SegmentedDownloader::setTimeoutsForTesting(qint64 stallMs, qint64 connectMs
 }
 
 static int syncFileData(int fd) {
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_WIN
+    const intptr_t raw = ::_get_osfhandle(fd);
+    if (raw == -1) {
+        errno = EBADF;
+        return -1;
+    }
+    if (!::FlushFileBuffers(reinterpret_cast<HANDLE>(raw))) {
+        errno = EIO;
+        return -1;
+    }
+    return 0;
+#elif defined(Q_OS_MACOS)
     return ::fsync(fd);
 #else
     return ::fdatasync(fd);
 #endif
 }
 
+static int truncateFileFd(int fd, qint64 length) {
+#ifdef Q_OS_WIN
+    const errno_t rc = ::_chsize_s(fd, length);
+    if (rc != 0) {
+        errno = rc;
+        return -1;
+    }
+    return 0;
+#else
+    return ::ftruncate(fd, static_cast<off_t>(length));
+#endif
+}
+
+static void seekFileZero(int fd) {
+#ifdef Q_OS_WIN
+    (void)::_lseeki64(fd, 0, SEEK_SET);
+#else
+    (void)::lseek(fd, 0, SEEK_SET);
+#endif
+}
+
+static void closeFileFd(int fd) {
+#ifdef Q_OS_WIN
+    (void)::_close(fd);
+#else
+    (void)::close(fd);
+#endif
+}
+
 bool SegmentedDownloader::writeFully(int fd, const char *data, qint64 size, qint64 offset, int *errOut) {
+#ifdef Q_OS_WIN
+    const intptr_t raw = ::_get_osfhandle(fd);
+    if (raw == -1) {
+        if (errOut) *errOut = EBADF;
+        return false;
+    }
+    HANDLE hFile = reinterpret_cast<HANDLE>(raw);
+    while (size > 0) {
+        const DWORD chunk = static_cast<DWORD>(size > 64LL * 1024 * 1024 ? 64LL * 1024 * 1024 : size);
+        OVERLAPPED ov;
+        ::ZeroMemory(&ov, sizeof(ov));
+        const quint64 uoff = static_cast<quint64>(offset);
+        ov.Offset = static_cast<DWORD>(uoff & 0xFFFFFFFFULL);
+        ov.OffsetHigh = static_cast<DWORD>(uoff >> 32);
+        DWORD written = 0;
+        if (!::WriteFile(hFile, data, chunk, &written, &ov)) {
+            const DWORD winErr = ::GetLastError();
+            if (errOut) *errOut = (winErr == ERROR_DISK_FULL || winErr == ERROR_HANDLE_DISK_FULL) ? ENOSPC : EIO;
+            return false;
+        }
+        if (written == 0) {
+            if (errOut) *errOut = EIO;
+            return false;
+        }
+        data += written;
+        size -= static_cast<qint64>(written);
+        offset += static_cast<qint64>(written);
+    }
+    return true;
+#else
     while (size > 0) {
 #ifdef Q_OS_LINUX
         const ssize_t n = ::pwrite64(fd, data, static_cast<size_t>(size), static_cast<off64_t>(offset));
@@ -57,6 +139,7 @@ bool SegmentedDownloader::writeFully(int fd, const char *data, qint64 size, qint
         offset += n;
     }
     return true;
+#endif
 }
 
 bool SegmentedDownloader::validateContentRangeHeader(const QString &header,
@@ -337,6 +420,8 @@ QNetworkRequest SegmentedDownloader::createRequest(const QUrl &url, const QStrin
     req.setMaximumRedirectsAllowed(10);
 #ifdef Q_OS_MACOS
     req.setRawHeader("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 HBDownloadManager/1.3");
+#elif defined(Q_OS_WIN)
+    req.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 HBDownloadManager/1.3");
 #else
     req.setRawHeader("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 HBDownloadManager/1.3");
 #endif
@@ -407,7 +492,7 @@ void SegmentedDownloader::restartFromProbe(bool keepSegments) {
     if (!keepSegments) {
         m_item.m_segments.clear();
         m_item.m_receivedBytes = 0;
-        if (m_fileFd >= 0 && ::ftruncate(m_fileFd, 0) != 0) {
+        if (m_fileFd >= 0 && truncateFileFd(m_fileFd, 0) != 0) {
             qWarning() << "ftruncate failed:" << errno;
         }
         resetDurable();
@@ -717,14 +802,40 @@ bool SegmentedDownloader::openPartFile(bool preallocate) {
     }
 
     QString partPath = m_item.partFilePath();
+#ifdef Q_OS_WIN
+    const std::wstring wPart = QDir::toNativeSeparators(partPath).toStdWString();
+    int winFd = -1;
+    const errno_t openErr = ::_wsopen_s(&winFd, wPart.c_str(),
+                                        _O_RDWR | _O_CREAT | _O_BINARY | _O_NOINHERIT,
+                                        _SH_DENYWR, _S_IREAD | _S_IWRITE);
+    m_fileFd = (openErr == 0) ? winFd : -1;
+    if (m_fileFd < 0) {
+        qWarning() << "open part file failed:" << openErr;
+        return false;
+    }
+#else
     m_fileFd = ::open(partPath.toUtf8().constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (m_fileFd < 0) {
         qWarning() << "open part file failed:" << strerror(errno);
         return false;
     }
+#endif
 
     if (preallocate && m_item.m_totalBytes > 0) {
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_WIN
+        const errno_t chRc = ::_chsize_s(m_fileFd, m_item.m_totalBytes);
+        if (chRc != 0) {
+            if (chRc == ENOSPC || chRc == EFBIG) {
+                (void)::_chsize_s(m_fileFd, 0);
+                closeFileFd(m_fileFd);
+                m_fileFd = -1;
+                failDownload(chRc == ENOSPC ? tr("Yetersiz disk alanı")
+                                            : tr("Dosya çok büyük (dosya sistemi sınırı)"));
+                return false;
+            }
+            qWarning() << "_chsize_s preallocate returned error:" << chRc;
+        }
+#elif defined(Q_OS_MACOS)
         if (::ftruncate(m_fileFd, 0) != 0) {
             qWarning() << "ftruncate(0) before F_PREALLOCATE failed:" << errno;
         }
@@ -798,7 +909,7 @@ void SegmentedDownloader::closePartFile() {
         } else {
             qWarning() << "syncFileData on close failed:" << errno;
         }
-        ::close(m_fileFd);
+        closeFileFd(m_fileFd);
         m_fileFd = -1;
     }
 }
@@ -874,10 +985,10 @@ void SegmentedDownloader::fallBackToSingleStream() {
     m_item.m_segments.clear();
     m_item.m_receivedBytes = 0;
     if (m_fileFd >= 0) {
-        if (::ftruncate(m_fileFd, 0) != 0) {
+        if (truncateFileFd(m_fileFd, 0) != 0) {
             qWarning() << "ftruncate failed:" << errno;
         }
-        ::lseek(m_fileFd, 0, SEEK_SET);
+        seekFileZero(m_fileFd);
     }
     resetDurable();
     startSingleStream();
@@ -1129,10 +1240,10 @@ void SegmentedDownloader::startSingleStream() {
     } else {
         m_item.m_receivedBytes = 0;
         if (m_fileFd >= 0) {
-            if (::ftruncate(m_fileFd, 0) != 0) {
+            if (truncateFileFd(m_fileFd, 0) != 0) {
                 qWarning() << "ftruncate failed:" << errno;
             }
-            ::lseek(m_fileFd, 0, SEEK_SET);
+            seekFileZero(m_fileFd);
         }
         resetDurable();
     }
@@ -1186,10 +1297,10 @@ void SegmentedDownloader::processSingleData(bool drainAll) {
                 }
                 m_item.m_receivedBytes = 0;
                 if (m_fileFd >= 0) {
-                    if (::ftruncate(m_fileFd, 0) != 0) {
+                    if (truncateFileFd(m_fileFd, 0) != 0) {
                         qWarning() << "ftruncate failed:" << errno;
                     }
-                    ::lseek(m_fileFd, 0, SEEK_SET);
+                    seekFileZero(m_fileFd);
                 }
                 resetDurable();
             }

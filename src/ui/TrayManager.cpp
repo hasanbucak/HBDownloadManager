@@ -78,10 +78,10 @@ TrayManager::TrayManager(MainWindow *mainWindow, QObject *parent)
     }
 #endif
     m_trayIcon->setIcon(icon);
-#ifdef Q_OS_MACOS
-    m_trayIcon->setToolTip(tr("HB Download Manager"));
-#else
+#ifdef Q_OS_LINUX
     m_trayIcon->setToolTip(tr("HB Download Manager (Linux)"));
+#else
+    m_trayIcon->setToolTip(tr("HB Download Manager"));
 #endif
 
     m_showRetryTimer->setInterval(500);

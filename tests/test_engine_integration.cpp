@@ -146,7 +146,15 @@ void TestEngineIntegration::initTestCase() {
     QVERIFY2(!serverScript.isEmpty(), "Could not find test_server.py");
 
     m_serverProcess = new QProcess(this);
+#ifdef Q_OS_WIN
+    QString pyExe = QStandardPaths::findExecutable(QStringLiteral("python"));
+    if (pyExe.isEmpty()) {
+        pyExe = QStringLiteral("python3");
+    }
+    m_serverProcess->setProgram(pyExe);
+#else
     m_serverProcess->setProgram(QStringLiteral("python3"));
+#endif
     m_serverProcess->setArguments(QStringList() << serverScript << QStringLiteral("--port") << QStringLiteral("0"));
     m_serverProcess->start();
     QVERIFY2(m_serverProcess->waitForStarted(5000), "Failed to start test_server.py (is python3 installed?)");

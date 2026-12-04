@@ -7,12 +7,13 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QSystemTrayIcon>
-#include <unistd.h>
+#include <QThread>
 #include "core/DownloadManager.h"
 #include "server/LocalServer.h"
 #include "utils/AutoStart.h"
 #include "utils/ClipboardWatcher.h"
 #include "utils/MacPlatform.h"
+#include "utils/PathUtils.h"
 #include "ui/MainWindow.h"
 #include "ui/TrayManager.h"
 #include "ui/NewDownloadDialog.h"
@@ -28,9 +29,12 @@
 #include <csignal>
 #include <cerrno>
 #include <cstring>
+#ifndef Q_OS_WIN
+#include <unistd.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#endif
 
 #ifdef Q_OS_MACOS
 #include <QEvent>
@@ -62,8 +66,10 @@ private:
 }
 #endif
 
-static int s_sigFd[2] = {-1, -1};
 static bool s_quitRequested = false;
+
+#ifndef Q_OS_WIN
+static int s_sigFd[2] = {-1, -1};
 
 static void onUnixSignal(int) {
     const int savedErrno = errno;  // async-signal-safe: only write(), and errno is restored
@@ -72,15 +78,16 @@ static void onUnixSignal(int) {
     (void)r;
     errno = savedErrno;
 }
+#endif
 
 int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
     app.setApplicationName("hb-download-manager");
-#ifdef Q_OS_MACOS
-    app.setApplicationDisplayName("HB Download Manager");
-#else
+#ifdef Q_OS_LINUX
     app.setApplicationDisplayName("HB Download Manager (Linux)");
+#else
+    app.setApplicationDisplayName("HB Download Manager");
 #endif
     app.setApplicationVersion(QStringLiteral(HBDM_VERSION));
     app.setOrganizationName("HasanBucak");
@@ -124,6 +131,7 @@ int main(int argc, char *argv[]) {
         }
     }
 
+#ifndef Q_OS_WIN
     // D6: Self-pipe pattern for clean termination on SIGTERM, SIGHUP, SIGINT
 #ifdef SOCK_CLOEXEC
     const int spRc = ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s_sigFd);
@@ -157,9 +165,19 @@ int main(int argc, char *argv[]) {
         ::sigaction(SIGHUP, &sa, NULL);
         ::sigaction(SIGINT, &sa, NULL);
     }
+#endif
 
     // Per-user runtime dir (Qt checks owner and 0700). The fallback keeps the uid in the names so
     // another user cannot pre-create them in a shared /tmp.
+#ifdef Q_OS_WIN
+    QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    if (runtimeDir.isEmpty()) {
+        runtimeDir = QDir::tempPath();
+    }
+    const QString winUser = PathUtils::sanitizeFileName(qEnvironmentVariable("USERNAME", QStringLiteral("user")));
+    const QString lockPath = runtimeDir + "/hb-download-manager-" + winUser + ".lock";
+    const QString sockPath = QStringLiteral("hb-download-manager-") + winUser;
+#else
     QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     QString nameSuffix;
     if (runtimeDir.isEmpty() || !QDir(runtimeDir).exists()) {
@@ -182,6 +200,7 @@ int main(int argc, char *argv[]) {
             sockPath = shortDir + "/s.sock";
         }
     }
+#endif
 
     QLockFile lockFile(lockPath);
     // 0 = never stale by age; a lock is only taken over when its owner process is gone.
@@ -216,7 +235,7 @@ int main(int argc, char *argv[]) {
             connected = socket.waitForConnected(500);
             if (!connected) {
                 socket.abort();
-                ::usleep(250 * 1000);
+                QThread::msleep(250);
             }
         }
         if (connected) {

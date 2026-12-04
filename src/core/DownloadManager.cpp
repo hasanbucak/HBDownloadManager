@@ -780,9 +780,15 @@ void DownloadManager::onPeriodicSaveTimeout() {
 }
 
 QString DownloadManager::configFilePath() const {
-    QString configDir = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/hb-download-manager";
+    QString baseCfg = qEnvironmentVariable("HBDM_SANDBOX_CONFIG_DIR");
+    if (baseCfg.isEmpty()) {
+        baseCfg = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    }
+    QString configDir = baseCfg + "/hb-download-manager";
     QDir().mkpath(configDir);
+#ifndef Q_OS_WIN
     ::chmod(configDir.toLocal8Bit().constData(), 0700);
+#endif
     return configDir + "/downloads.json";
 }
 

@@ -22,15 +22,28 @@ QString PathUtils::sanitizeFileName(const QString &raw) {
     // Keep basename only (strips path traversals like ../ and absolute paths like /etc/)
     name = name.section(QLatin1Char('/'), -1);
 
-    // Replace ASCII control characters and DEL (0x7F) with underscore
+    // Replace ASCII control characters, DEL (0x7F), and (on Windows) NTFS-invalid characters
     QString out;
     out.reserve(name.size());
     for (int i = 0; i < name.size(); ++i) {
         const QChar c = name.at(i);
-        out += (c.unicode() < 0x20 || c == QChar(0x7f)) ? QChar('_') : c;
+        bool invalid = (c.unicode() < 0x20 || c == QChar(0x7f));
+#ifdef Q_OS_WIN
+        if (c == QLatin1Char(':') || c == QLatin1Char('*') || c == QLatin1Char('?') ||
+            c == QLatin1Char('"') || c == QLatin1Char('<') || c == QLatin1Char('>') ||
+            c == QLatin1Char('|')) {
+            invalid = true;
+        }
+#endif
+        out += invalid ? QChar('_') : c;
     }
 
     out = out.trimmed();
+#ifdef Q_OS_WIN
+    while (out.endsWith(QLatin1Char('.')) || out.endsWith(QLatin1Char(' '))) {
+        out.chop(1);
+    }
+#endif
 
     // Strip leading dots to prevent hidden files and relative traversal ("..")
     while (out.startsWith(QLatin1Char('.'))) {

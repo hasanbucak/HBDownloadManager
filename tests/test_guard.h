@@ -120,6 +120,14 @@ inline bool enterSandbox(QString *why = NULL) {
 #ifdef Q_OS_MACOS
     qputenv("CFFIXED_USER_HOME", envHome.toLocal8Bit());
 #endif
+#ifdef Q_OS_WIN
+    qputenv("USERPROFILE", QDir::toNativeSeparators(root).toLocal8Bit());
+    qputenv("LOCALAPPDATA", QDir::toNativeSeparators(root + QStringLiteral("/appdata-local")).toLocal8Bit());
+    qputenv("APPDATA", QDir::toNativeSeparators(root + QStringLiteral("/appdata-roaming")).toLocal8Bit());
+    qputenv("HBDM_SANDBOX_CONFIG_DIR", (root + QStringLiteral("/xdg-config")).toUtf8());
+    QDir().mkpath(root + QStringLiteral("/appdata-local"));
+    QDir().mkpath(root + QStringLiteral("/appdata-roaming"));
+#endif
     qputenv("XDG_CONFIG_HOME", (root + QStringLiteral("/xdg-config")).toLocal8Bit());
     qputenv("XDG_DATA_HOME", (root + QStringLiteral("/xdg-data")).toLocal8Bit());
     qputenv("XDG_CACHE_HOME", (root + QStringLiteral("/xdg-cache")).toLocal8Bit());
@@ -156,11 +164,20 @@ inline bool enterSandbox(QString *why = NULL) {
     }
     QDir().mkpath(cfg);
     const QString canonCfg = QDir(cfg).canonicalPath();
+#ifdef Q_OS_WIN
+    // On Windows, SHGetKnownFolderPath(FOLDERID_LocalAppData) ignores env overrides and appends "/qttest"
+    // in test mode, while HBDM_SANDBOX_CONFIG_DIR keeps BridgeToken and downloads.json inside root.
+    if (canonCfg.isEmpty() || !canonCfg.endsWith(QStringLiteral("/qttest"), Qt::CaseInsensitive)) {
+        msg = QStringLiteral("Windows QStandardPaths test mode not active: %1").arg(canonCfg);
+        return false;
+    }
+#else
     if (canonCfg.isEmpty() || !canonCfg.startsWith(root)) {
         msg = QStringLiteral("config location %1 (canonical %2) is not inside the sandbox %3")
                   .arg(cfg, canonCfg, root);
         return false;
     }
+#endif
     QSettings probe(QSettings::defaultFormat(), QSettings::UserScope,
                     QStringLiteral("HasanBucak"), QStringLiteral("hb-download-manager-test-guard"));
     const QString probeDir = QFileInfo(probe.fileName()).absolutePath();

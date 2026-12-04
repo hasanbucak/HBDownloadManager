@@ -3,12 +3,25 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QSettings>
 #include <QStandardPaths>
 
 namespace AutoStart {
 
 namespace {
 
+#ifdef Q_OS_WIN
+const char kWinRunRegPath[] = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const char kWinRunValueName[] = "HBDownloadManager";
+
+QString windowsRunCommand(const QString &exePath) {
+    QString native = QDir::toNativeSeparators(exePath.trimmed());
+    native.replace(QLatin1Char('"'), QString());
+    return QStringLiteral("\"%1\" --background").arg(native);
+}
+#endif
+
+#ifdef Q_OS_MACOS
 QString xmlEscape(const QString &s) {
     QString out = s;
     out.replace(QLatin1String("&"), QLatin1String("&amp;"));
@@ -18,7 +31,9 @@ QString xmlEscape(const QString &s) {
     out.replace(QLatin1String("'"), QLatin1String("&apos;"));
     return out;
 }
+#endif
 
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
 QString desktopExecEscape(const QString &path) {
     QString out = path;
     out.replace(QLatin1String("\\"), QLatin1String("\\\\"));
@@ -27,11 +42,15 @@ QString desktopExecEscape(const QString &path) {
     out.replace(QLatin1String("`"), QLatin1String("\\`"));
     return QStringLiteral("\"%1\" --background").arg(out);
 }
+#endif
 
 } // namespace
 
 QString autoStartFilePath(const QString &homeOverride) {
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_WIN
+    const QString home = homeOverride.isEmpty() ? QDir::homePath() : homeOverride;
+    return QDir(home).filePath(QStringLiteral("AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/HBDownloadManager.cmd"));
+#elif defined(Q_OS_MACOS)
     const QString home = homeOverride.isEmpty() ? QDir::homePath() : homeOverride;
     return QDir(home).filePath(QStringLiteral("Library/LaunchAgents/com.hasanbucak.hbdownloadmanager.plist"));
 #else
@@ -47,10 +66,34 @@ QString autoStartFilePath(const QString &homeOverride) {
 }
 
 bool isEnabled(const QString &homeOverride) {
+#ifdef Q_OS_WIN
+    if (homeOverride.isEmpty()) {
+        QSettings reg(QString::fromLatin1(kWinRunRegPath), QSettings::NativeFormat);
+        return !reg.value(QString::fromLatin1(kWinRunValueName)).toString().trimmed().isEmpty();
+    }
+#endif
     return QFileInfo::exists(autoStartFilePath(homeOverride));
 }
 
 bool setEnabled(bool enabled, const QString &executablePath, const QString &homeOverride) {
+#ifdef Q_OS_WIN
+    if (homeOverride.isEmpty()) {
+        QSettings reg(QString::fromLatin1(kWinRunRegPath), QSettings::NativeFormat);
+        if (!enabled) {
+            reg.remove(QString::fromLatin1(kWinRunValueName));
+            reg.sync();
+            return reg.status() == QSettings::NoError;
+        }
+        const QString cleanExe = executablePath.trimmed();
+        if (cleanExe.isEmpty()) {
+            return false;
+        }
+        reg.setValue(QString::fromLatin1(kWinRunValueName), windowsRunCommand(cleanExe));
+        reg.sync();
+        return reg.status() == QSettings::NoError;
+    }
+#endif
+
     const QString filePath = autoStartFilePath(homeOverride);
     if (!enabled) {
         if (!QFileInfo::exists(filePath)) {
@@ -70,7 +113,10 @@ bool setEnabled(bool enabled, const QString &executablePath, const QString &home
     }
 
     QByteArray content;
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_WIN
+    const QString cmdScript = QStringLiteral("@echo off\r\nstart \"\" %1\r\n").arg(windowsRunCommand(cleanExe));
+    content = cmdScript.toUtf8();
+#elif defined(Q_OS_MACOS)
     const QString plist = QStringLiteral(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
@@ -99,7 +145,6 @@ bool setEnabled(bool enabled, const QString &executablePath, const QString &home
         "</plist>\n").arg(xmlEscape(cleanExe));
     content = plist.toUtf8();
 #else
-    Q_UNUSED(xmlEscape);
     const QString desktop = QStringLiteral(
         "[Desktop Entry]\n"
         "Type=Application\n"
@@ -111,9 +156,6 @@ bool setEnabled(bool enabled, const QString &executablePath, const QString &home
         "Categories=Network;FileTransfer;\n"
         "X-GNOME-Autostart-enabled=true\n").arg(desktopExecEscape(cleanExe));
     content = desktop.toUtf8();
-#endif
-#ifdef Q_OS_MACOS
-    Q_UNUSED(desktopExecEscape);
 #endif
 
     QSaveFile save(filePath);

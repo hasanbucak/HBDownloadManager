@@ -160,10 +160,10 @@ void MainWindow::setServerStatus(bool listening, quint16 port, const QString &er
 }
 
 void MainWindow::setupUi() {
-#ifdef Q_OS_MACOS
-    setWindowTitle(tr("HB Download Manager"));
-#else
+#ifdef Q_OS_LINUX
     setWindowTitle(tr("HB Download Manager (Linux)"));
+#else
+    setWindowTitle(tr("HB Download Manager"));
 #endif
     // Smallest size at which the compact layout still shows name, size, progress and status
     setMinimumSize(800, 500);
@@ -978,7 +978,11 @@ void MainWindow::onSettingsClicked() {
 
 void MainWindow::onInstallHostBridgeClicked() {
     const QString appDir = QApplication::applicationDirPath();
+#ifdef Q_OS_WIN
+    QString hostExe = appDir + "/hbdm-native-host.exe";
+#else
     QString hostExe = appDir + "/hbdm-native-host";
+#endif
 #ifdef Q_OS_MACOS
     if (!QFile::exists(hostExe)) {
         const QStringList bundleCandidates = {

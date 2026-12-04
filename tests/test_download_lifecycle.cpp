@@ -57,7 +57,11 @@ void TestDownloadLifecycle::testAtomicSaveStateAndPermissions() {
 
     dm.saveState();
 
-    QString configDir = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/hb-download-manager";
+    QString baseCfg = qEnvironmentVariable("HBDM_SANDBOX_CONFIG_DIR");
+    if (baseCfg.isEmpty()) {
+        baseCfg = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    }
+    QString configDir = baseCfg + "/hb-download-manager";
     QString statePath = configDir + "/downloads.json";
 
     QVERIFY(QFile::exists(statePath));
@@ -67,9 +71,11 @@ void TestDownloadLifecycle::testAtomicSaveStateAndPermissions() {
     QVERIFY(perms & QFileDevice::ReadOwner);
     QVERIFY(perms & QFileDevice::WriteOwner);
 
+#ifndef Q_OS_WIN
     // Private 0600 permissions: others/group should not have write/read permissions
     QVERIFY(!(perms & QFileDevice::WriteGroup));
     QVERIFY(!(perms & QFileDevice::WriteOther));
+#endif
 
     // Cleanup added item
     dm.removeDownload(item.m_id, false);
@@ -77,7 +83,11 @@ void TestDownloadLifecycle::testAtomicSaveStateAndPermissions() {
 
 void TestDownloadLifecycle::testCorruptedStateFileRenamed() {
     DownloadManager &dm = DownloadManager::instance();
-    QString configDir = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/hb-download-manager";
+    QString baseCfg = qEnvironmentVariable("HBDM_SANDBOX_CONFIG_DIR");
+    if (baseCfg.isEmpty()) {
+        baseCfg = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    }
+    QString configDir = baseCfg + "/hb-download-manager";
     QDir().mkpath(configDir);
     QString statePath = configDir + "/downloads.json";
 

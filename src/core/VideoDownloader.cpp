@@ -12,11 +12,33 @@
 #include <csignal>
 #include <cerrno>
 #include <sys/types.h>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace {
 QStringList extraExecutableDirs() {
     QStringList dirs;
+    const QString appDir = QCoreApplication::instance() ? QCoreApplication::applicationDirPath() : QString();
+    if (!appDir.isEmpty()) {
+        dirs << appDir;
+    }
+#ifdef Q_OS_WIN
+    const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    if (!localAppData.isEmpty()) {
+        dirs << (localAppData + QStringLiteral("/Microsoft/WinGet/Links"));
+    }
+    dirs << (QDir::homePath() + QStringLiteral("/scoop/shims"))
+         << QStringLiteral("C:/ProgramData/chocolatey/bin");
+#else
     dirs << (QDir::homePath() + "/.local/bin");
 #ifdef Q_OS_MACOS
     // Finder / LaunchServices and Chrome Native Host start apps with a minimal PATH
@@ -27,28 +49,50 @@ QStringList extraExecutableDirs() {
     dirs << QStringLiteral("/usr/local/bin");
 #endif
     dirs << QStringLiteral("/usr/bin");
+#endif
     return dirs;
 }
 
 QProcessEnvironment processEnvironmentWithExtraPaths() {
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    QStringList parts = env.value(QStringLiteral("PATH")).split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    const QChar sep = QDir::listSeparator();
+    QStringList parts = env.value(QStringLiteral("PATH")).split(sep, Qt::SkipEmptyParts);
     const QStringList extra = extraExecutableDirs();
     for (int i = 0; i < extra.size(); ++i) {
         if (!parts.contains(extra.at(i))) {
-            parts.append(extra.at(i));
+            parts.prepend(extra.at(i));
         }
     }
-    env.insert(QStringLiteral("PATH"), parts.join(QLatin1Char(':')));
+    env.insert(QStringLiteral("PATH"), parts.join(sep));
     return env;
 }
 
+void applyNoConsoleWindow(QProcess *proc) {
+#ifdef Q_OS_WIN
+    proc->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#else
+    Q_UNUSED(proc);
+#endif
+}
+
 QString findToolExecutable(const QString &name) {
+#ifdef Q_OS_WIN
+    if (QCoreApplication::instance() != NULL) {
+        const QString bundled = QDir(QCoreApplication::applicationDirPath()).filePath(name + QStringLiteral(".exe"));
+        const QFileInfo bundledInfo(bundled);
+        if (bundledInfo.isFile() && bundledInfo.exists()) {
+            return bundledInfo.absoluteFilePath();
+        }
+    }
+#else
     const QString customHome = QDir::homePath() + "/.local/bin/" + name;
     const QFileInfo homeInfo(customHome);
     if (homeInfo.isFile() && homeInfo.isExecutable()) {
         return customHome;
     }
+#endif
 
     const QString inPath = QStandardPaths::findExecutable(name);
     if (!inPath.isEmpty()) {
@@ -57,8 +101,9 @@ QString findToolExecutable(const QString &name) {
 
     return QStandardPaths::findExecutable(name, extraExecutableDirs());
 }
-// yt-dlp runs in its own process group so that SIGTERM also reaches its ffmpeg children
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+
+// yt-dlp runs in its own process group on POSIX (or hidden console on Windows)
+#if !defined(Q_OS_WIN) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 class GroupProcess : public QProcess {
 public:
     explicit GroupProcess(QObject *parent) : QProcess(parent) {}
@@ -68,7 +113,11 @@ protected:
 #endif
 
 QProcess *createGroupProcess(QObject *parent) {
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#ifdef Q_OS_WIN
+    QProcess *p = new QProcess(parent);
+    applyNoConsoleWindow(p);
+    return p;
+#elif QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     return new GroupProcess(parent);
 #else
     QProcess *p = new QProcess(parent);
@@ -135,6 +184,7 @@ QString VideoDownloader::ytDlpVersion(bool allowBlocking) {
     }
 
     QProcess proc;
+    applyNoConsoleWindow(&proc);
     proc.setProcessEnvironment(processEnvironmentWithExtraPaths());
     proc.start(exe, QStringList() << "--version");
     if (proc.waitForFinished(2000)) {
@@ -155,6 +205,7 @@ void VideoDownloader::prefetchYtDlpVersion() {
 
     s_ytDlpVersionState = 1;
     QProcess *proc = new QProcess(QCoreApplication::instance());
+    applyNoConsoleWindow(proc);
     proc->setProcessEnvironment(processEnvironmentWithExtraPaths());
     QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc,
                      [proc](int exitCode, QProcess::ExitStatus status) {
@@ -351,10 +402,20 @@ void VideoDownloader::signalProcessGroup(int sig) {
     if (m_process == NULL) return;
     const qint64 pid = m_process->processId();
     if (pid <= 0) return;
+#ifdef Q_OS_WIN
+    Q_UNUSED(sig);
+    QProcess killer;
+    applyNoConsoleWindow(&killer);
+    killer.start(QStringLiteral("taskkill"),
+                 QStringList() << QStringLiteral("/PID") << QString::number(pid)
+                               << QStringLiteral("/T") << QStringLiteral("/F"));
+    killer.waitForFinished(1500);
+#else
     if (::kill(-static_cast<pid_t>(pid), sig) != 0) {
         // No own group (setpgid failed): signal the process itself
         ::kill(static_cast<pid_t>(pid), sig);
     }
+#endif
 }
 
 void VideoDownloader::requestStop() {
@@ -376,7 +437,11 @@ void VideoDownloader::stopProcess(bool cancelled) {
         signalProcessGroup(SIGTERM);
     }
     if (!m_process->waitForFinished(1500)) {
+#ifdef Q_OS_WIN
+        m_process->kill();
+#else
         signalProcessGroup(SIGKILL);
+#endif
         m_process->waitForFinished(500);
     }
 }

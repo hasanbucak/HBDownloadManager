@@ -2,7 +2,9 @@
 #include <QObject>
 #include <QTemporaryFile>
 #include <fcntl.h>
+#ifndef Q_OS_WIN
 #include <unistd.h>
+#endif
 #include <QStandardPaths>
 #include "SegmentedDownloader.h"
 #include "test_guard.h"

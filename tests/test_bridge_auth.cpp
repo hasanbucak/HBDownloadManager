@@ -253,12 +253,14 @@ void TestBridgeAuth::testTokenCreationAndPermissions() {
     QVERIFY(QRegularExpression(QStringLiteral("^[0-9a-f]{64}$")).match(fileToken).hasMatch());
     QCOMPARE(m_thread->token(), fileToken);
 
+#ifndef Q_OS_WIN
     // Verify 0600 permissions
     struct stat st;
     int res = ::stat(tokenPath.toLocal8Bit().constData(), &st);
     QCOMPARE(res, 0);
     mode_t mode = st.st_mode & 0777;
     QCOMPARE(mode, static_cast<mode_t>(0600));
+#endif
 }
 
 void TestBridgeAuth::testTokenHelperReplacesInvalidContent() {

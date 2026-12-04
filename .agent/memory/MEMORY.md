@@ -1,6 +1,6 @@
 # HB Download Manager — Proje Hafızası
 
-Son Güncelleme: 2026-11-26
+Son Güncelleme: 2026-12-05
 
 ## 1. Proje Özeti ve Mimari
 **HB Download Manager**, Qt 6 / C++17 ile yazılmış yüksek hızlı, çok parçalı (HTTP Range 1–16 segment, paralel bağlantı sınırı 6) dosya ve medya (`yt-dlp` + `ffmpeg`) indirme yöneticisi ve tarayıcı eklentisi (Chrome MV3, Firefox, Safari) sistemidir. Linux ve macOS üzerinde çapraz platform olarak çalışır.
@@ -76,6 +76,12 @@ Apple Silicon (`arm64`, Qt 6.12.0, AppleClang 21.0.0, CMake 4.4.5, Node v26.13.0
    - `TrayManager`: macOS üst menü çubuğu için koyu/açık temaya otomatik uyum sağlayan `@1x`/`@2x` şablon ikonu (`setIsMask(true)`) ve oturum açılış yarışlarına karşı tekrar denemeli `show()` mekanizması eklendi.
    - `MacPlatform::installReopenHandler`: Uygulama arka plan menü çubuğu (`Accessory`) modunda çalışırken `/Applications` veya Apps üzerinden tıklandığında `kAEReopenApplication` (`'rapp'`) olayını yakalayıp ana pencereyi öne getirir.
    - `AutoStart`: `LimitLoadToSessionType=Aqua` ve `KeepAlive={SuccessfulExit=false}` ile her açılışta otomatik başlar ve beklenmedik kapanmalarda menü çubuğu ikonunu korur.
+8. **Windows 64-Bit (`x86_64` / MSVC 2022) Portu ve Taşınabilir Paketleme (`src/`, `CMakeLists.txt`, `.github/workflows/ci.yml`):**
+   - `SegmentedDownloader`: Windows üzerinde `_wsopen_s` (`_SH_DENYWR`), `WriteFile` + `OVERLAPPED` atomik konumsal yazma, `FlushFileBuffers` durable senkronizasyon ve `_chsize_s` disk ön-ayırma.
+   - `BridgeToken`: Win32 `CreateFileW` + `LockFileEx` süreç/iş-parçacığı kilidi, `FILE_FLAG_OPEN_REPARSE_POINT` kontrolü ve atomik `MoveFileExW` yayınlama.
+   - `VideoDownloader`: `CREATE_NO_WINDOW` bayrağıyla konsolsuz `yt-dlp.exe`/`ffmpeg.exe` çalıştırma, uygulama dizini ve WinGet/Scoop/Chocolatey keşfi, `taskkill /T /F` süreç ağacı sonlandırma.
+   - `native_host_main` & `AutoStart`: `stdin`/`stdout` `_O_BINARY` modu, Chrome/Edge/Brave/Chromium/Vivaldi/Firefox `HKCU\...\NativeMessagingHosts` kayıt defteri kurulumu ve `HKCU\...\CurrentVersion\Run` otomatik başlatma.
+   - CI (`windows-x64`): MSVC 2022 x64 + Qt 6.8.3 Release derlemesi, Windows CTest doğrulaması, `windeployqt` çalışma zamanı + gömülü `yt-dlp.exe` & `ffmpeg.exe` ile `HBDownloadManager-Windows-x64.zip` üretimi.
 
 ---
 

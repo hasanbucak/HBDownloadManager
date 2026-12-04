@@ -9,9 +9,15 @@
 #include <QStandardPaths>
 #include <QTextStream>
 #include <QRandomGenerator>
+#include <QSettings>
 #include <iostream>
+#ifdef Q_OS_WIN
+#include <io.h>
+#include <fcntl.h>
+#else
 #include <unistd.h>
 #include <sys/stat.h>
+#endif
 #include "BridgeToken.h"
 
 static bool installNativeHostManifests(const QString &hostBinaryPath) {
@@ -28,6 +34,55 @@ static bool installNativeHostManifests(const QString &hostBinaryPath) {
 
     QByteArray chromeJson = QJsonDocument(chromeManifest).toJson(QJsonDocument::Indented);
 
+#ifdef Q_OS_WIN
+    const QString hostManifestDir = BridgeToken::configDir();
+    QDir().mkpath(hostManifestDir);
+    const QString chromeManifestPath = QDir::toNativeSeparators(hostManifestDir + "/com.hasanbucak.hbdownloadmanager.json");
+    {
+        QFile f(chromeManifestPath);
+        if (!f.open(QIODevice::WriteOnly)) {
+            return false;
+        }
+        f.write(chromeJson);
+        f.close();
+    }
+
+    const QStringList winChromeRegKeys = {
+        QStringLiteral("HKEY_CURRENT_USER\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.hasanbucak.hbdownloadmanager"),
+        QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.hasanbucak.hbdownloadmanager"),
+        QStringLiteral("HKEY_CURRENT_USER\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\com.hasanbucak.hbdownloadmanager"),
+        QStringLiteral("HKEY_CURRENT_USER\\Software\\Chromium\\NativeMessagingHosts\\com.hasanbucak.hbdownloadmanager"),
+        QStringLiteral("HKEY_CURRENT_USER\\Software\\Vivaldi\\NativeMessagingHosts\\com.hasanbucak.hbdownloadmanager")
+    };
+    for (int i = 0; i < winChromeRegKeys.size(); ++i) {
+        QSettings reg(winChromeRegKeys.at(i), QSettings::NativeFormat);
+        reg.setValue(QStringLiteral("."), chromeManifestPath);
+        reg.sync();
+    }
+
+    QJsonObject mozManifest;
+    mozManifest["name"] = "com.hasanbucak.hbdownloadmanager";
+    mozManifest["description"] = "HB Download Manager Native Messaging Host";
+    mozManifest["path"] = QDir::toNativeSeparators(hostBinaryPath);
+    mozManifest["type"] = "stdio";
+    QJsonArray mozExtensions;
+    mozExtensions.append("hbdm@hasanbucak.com");
+    mozManifest["allowed_extensions"] = mozExtensions;
+
+    const QString mozManifestPath = QDir::toNativeSeparators(hostManifestDir + "/com.hasanbucak.hbdownloadmanager.firefox.json");
+    {
+        QFile mf(mozManifestPath);
+        if (mf.open(QIODevice::WriteOnly)) {
+            mf.write(QJsonDocument(mozManifest).toJson(QJsonDocument::Indented));
+            mf.close();
+        }
+    }
+    QSettings mozReg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Mozilla\\NativeMessagingHosts\\com.hasanbucak.hbdownloadmanager"),
+                     QSettings::NativeFormat);
+    mozReg.setValue(QStringLiteral("."), mozManifestPath);
+    mozReg.sync();
+    return true;
+#else
     QString home = QDir::homePath();
     QStringList chromeDirs;
 #ifdef Q_OS_MACOS
@@ -112,6 +167,7 @@ static bool installNativeHostManifests(const QString &hostBinaryPath) {
     }
 
     return true;
+#endif
 }
 
 static bool launchMainApplication(bool background = false) {
@@ -120,7 +176,16 @@ static bool launchMainApplication(bool background = false) {
     if (background) {
         launchArgs << QStringLiteral("--background");
     }
-#ifdef Q_OS_MACOS
+#ifdef Q_OS_WIN
+    QString appPath = appDir + QStringLiteral("/hb-download-manager.exe");
+    if (!QFile::exists(appPath)) {
+        appPath = QStandardPaths::findExecutable(QStringLiteral("hb-download-manager"));
+    }
+    if (appPath.isEmpty()) {
+        return false;
+    }
+    return QProcess::startDetached(appPath, launchArgs);
+#elif defined(Q_OS_MACOS)
     QStringList candidates;
     candidates << appDir + "/hb-download-manager"
                << appDir + "/hb-download-manager.app/Contents/MacOS/hb-download-manager"
@@ -158,6 +223,10 @@ static void sendNativeMessage(const QJsonObject &obj) {
 }
 
 int main(int argc, char *argv[]) {
+#ifdef Q_OS_WIN
+    (void)::_setmode(::_fileno(stdin), _O_BINARY);
+    (void)::_setmode(::_fileno(stdout), _O_BINARY);
+#endif
     QCoreApplication app(argc, argv);
 
     QStringList args = app.arguments();

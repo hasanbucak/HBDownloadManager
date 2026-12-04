@@ -73,8 +73,14 @@ set(SOURCES
 if(APPLE)
     list(APPEND SOURCES src/utils/MacPlatform.mm)
 endif()
+if(WIN32 AND EXISTS "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
+    list(APPEND SOURCES "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
+endif()
 
 add_executable(hb-download-manager ${SOURCES})
+if(WIN32)
+    set_target_properties(hb-download-manager PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 target_link_libraries(hb-download-manager PRIVATE
     Qt${QT_VERSION_MAJOR}::Core
     Qt${QT_VERSION_MAJOR}::Gui
@@ -205,10 +211,12 @@ if(BUILD_TESTS)
     endif()
 
     # Not Qt tests, but part of the same gate
-    find_program(HBDM_PYTHON python3)
+    find_program(HBDM_PYTHON NAMES python3 python)
     if(HBDM_PYTHON)
         add_test(NAME test_server_selftest
             COMMAND ${HBDM_PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server.py" --self-test)
+        set_tests_properties(test_server_selftest PROPERTIES
+            ENVIRONMENT "NO_PROXY=127.0.0.1,localhost;no_proxy=127.0.0.1,localhost")
     endif()
     find_program(HBDM_BASH bash)
     if(HBDM_BASH)
