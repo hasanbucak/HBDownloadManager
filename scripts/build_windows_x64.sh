@@ -94,7 +94,7 @@ cp -R "$REPO/extension" "$PKG_DIR/extension"
 for plug in platforms styles tls imageformats iconengines networkinformation; do
     if [ -d "$QT_WIN/plugins/$plug" ]; then
         mkdir -p "$PKG_DIR/$plug"
-        find "$QT_WIN/plugins/$plug" -maxdepth 1 -name "*.dll" ! -name "*d.dll" -exec cp -f {} "$PKG_DIR/$plug/" \;
+        find "$QT_WIN/plugins/$plug" -maxdepth 1 -name "*.dll" ! -name "*_debug.dll" -exec cp -f {} "$PKG_DIR/$plug/" \;
     fi
 done
 # Remove unneeded debug/software-opengl bloat if present
